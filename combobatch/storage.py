@@ -140,7 +140,11 @@ class S3Backend(StorageBackend):
         return response["Body"].read()
 
     def write_bytes(self, key: str, data: bytes) -> None:
-        self._client.put_object(Bucket=self._bucket, Key=self._key(key), Body=data)
+        import io
+
+        # upload_fileobj switches to multipart above 8 MB; a single put_object is capped
+        # at 5 GB, which a 55k-sample matrix exceeds. The stored bytes are the same.
+        self._client.upload_fileobj(io.BytesIO(data), self._bucket, self._key(key))
 
     def list_keys(self, prefix: str = "") -> Iterator[str]:
         full_prefix = self._key(prefix) if prefix else self._prefix

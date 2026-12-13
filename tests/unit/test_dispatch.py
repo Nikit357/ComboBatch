@@ -106,6 +106,14 @@ class TestWorkerCommand:
             **overrides,
         )
 
+    def test_forwards_the_thread_count(self, tmp_path):
+        command = self._command(tmp_path, threads=7)
+        assert command[command.index("--threads") + 1] == "7"
+
+    def test_defaults_to_one_thread(self, tmp_path):
+        command = self._command(tmp_path)
+        assert command[command.index("--threads") + 1] == "1"
+
     def test_invokes_the_module_not_the_console_script(self, tmp_path):
         command = self._command(tmp_path)
         assert command[1:4] == ["-m", "combobatch", "run"]
@@ -321,8 +329,8 @@ class TestEndToEnd:
         assert len(list((out_root / "metrics").glob("*.json"))) == 6
         assert len(list((out_root / "genes").glob("*.json"))) == 6
         # Two imputers, three methods each: one prepared pair per imputer, shared.
-        assert len(list((out_root / "prepared").glob("*__exp.tsv.gz"))) == 2
-        assert len(list((out_root / "prepared").glob("*__ann.tsv.gz"))) == 2
+        assert len(list((out_root / "prepared").glob("*__exp.parquet"))) == 2
+        assert len(list((out_root / "prepared").glob("*__ann.parquet"))) == 2
 
         manifest = json.loads((out_root / "run_manifest.json").read_text())
         assert len(manifest["outputs"]) == 6

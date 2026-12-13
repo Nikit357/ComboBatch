@@ -128,8 +128,10 @@ source .venv/bin/activate
 python -m pytest tests/unit -q          # expect: 722 passed
 ```
 
-> Use `python -m pytest`, not bare `pytest`: several test modules import `tests.conftest`,
-> which needs the repository root on `sys.path`.
+> Either `pytest` or `python -m pytest` works. Several test modules import
+> `tests.conftest`, which needs the repository root importable; `pythonpath = ["."]` in
+> `pyproject.toml` supplies that, so the bare entry point no longer fails with
+> `No module named 'tests'`.
 
 Then lint the Dockerfile without building it:
 
@@ -290,9 +292,21 @@ does:
 
 ```bash
 docker logout ghcr.io
-docker pull ghcr.io/nikit357/combobatch:latest
+docker pull --platform linux/amd64 ghcr.io/nikit357/combobatch:latest
 docker login ghcr.io -u nikit357 --password-stdin <<< "$GITHUB_TOKEN"   # log back in
 ```
+
+`--platform linux/amd64` is required **on this Mac**, and omitting it is misleading rather
+than merely inconvenient. The image is published for amd64 only — deliberately, since the
+nodes are `c6a` — so a bare `docker pull` on an arm64 host fails with:
+
+```
+no matching manifest for linux/arm64/v8 in the manifest list entries
+```
+
+That is a platform mismatch, not a permissions problem, but it appears at exactly the step
+whose purpose is to detect a permissions problem. The pod is amd64 and pulls without the
+flag.
 
 Only after that pull succeeds is the image actually usable by the cluster.
 

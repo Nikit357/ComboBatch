@@ -15,6 +15,8 @@ statsmodels>=0.14
 umap-learn>=0.5           # imported as `umap`; needed by metric group C
 psutil>=5.9               # memory guard fallback when cgroup files are absent
 pyyaml>=6.0
+pyarrow>=14               # Parquet: the exact imputation cache under prepared/ (0.1.1);
+                          # image 20261213 pins 18.1.0
 
 # --- storage ---
 boto3>=1.28.17

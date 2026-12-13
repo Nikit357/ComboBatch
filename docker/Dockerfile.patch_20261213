@@ -1,0 +1,22 @@
+# Image 20261213 = image 20260830 + ComboBatch 0.1.1 + pyarrow 18.1.0, nothing else.
+#
+# Built on top of the old image instead of from docker/Dockerfile on purpose: a full
+# rebuild re-resolves every pip and R package, and a newer numpy / scikit-learn / R
+# package could move harmonized values. Here every other library keeps its exact bytes,
+# which `pip freeze` and R `installed.packages()` diffs against 20260830 confirm
+# (h230 plan 261213 §7 V1).
+#
+#   docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261213 \
+#       -t ghcr.io/nikit357/combobatch:20261213 --push .
+FROM ghcr.io/nikit357/combobatch:20260830
+
+# The h230 runs used exactly this pyarrow, installed at pod start (2026-12-12).
+RUN pip install --no-cache-dir --no-deps pyarrow==18.1.0
+
+# combobatch is installed non-editable into site-packages, so the new source is copied to
+# /app and reinstalled; --no-deps keeps every dependency as it is.
+COPY pyproject.toml README.md CHANGELOG.md /app/
+COPY combobatch /app/combobatch
+RUN pip install --no-cache-dir --no-deps /app \
+    && combobatch --version \
+    && python -c "import pyarrow; print('pyarrow', pyarrow.__version__)"

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "combobatch"
-version = "0.1.0"
+version = "0.1.1"
 description = "Benchmark imputation x harmonization combinations for bulk transcriptomics, with batch-effect quality metrics."
 readme = "README.md"
 license = { text = "MIT" }
@@ -34,6 +34,7 @@ dependencies = [
     "umap-learn>=0.5",
     "psutil>=5.9",
     "pyyaml>=6.0",
+    "pyarrow>=14",            # Parquet: the exact imputation cache under prepared/
     "boto3>=1.28.17",
     "botocore>=1.31.17",
 ]
@@ -95,6 +96,12 @@ target-version = ["py311"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Several test modules do `from tests.conftest import ...`, which needs the repository
+# root importable. `python -m pytest` supplies that via the current directory; the bare
+# `pytest` entry point does not, so it failed with "No module named 'tests'". Setting it
+# here makes both spellings work — including the `pytest tests/unit -v` that CLAUDE.md
+# and the READMEs have always documented.
+pythonpath = ["."]
 markers = [
     "needs_r: requires a working R installation and rpy2",
     "needs_octave: requires an Octave installation",

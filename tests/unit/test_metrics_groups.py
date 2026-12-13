@@ -363,3 +363,70 @@ class TestEveryGroupEmitsItsSentinel:
         result = calls[letter]()
         sentinel = METRIC_GROUP_REGISTRY[letter].sentinel_key(columns)
         assert sentinel in result, f"group {letter} never emits its sentinel {sentinel}"
+
+
+class TestGroupFModel:
+    """Group F fits random effects only, so nested columns cannot make it rank deficient."""
+
+    def _run(self, monkeypatch, n_samples=60, max_samples=10_000):
+        import subprocess
+
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            script_path = command[-1]
+            with open(script_path) as handle:
+                captured["script"] = handle.read()
+            out_line = next(
+                line
+                for line in captured["script"].splitlines()
+                if "write.table" in line
+            )
+            out_path = out_line.split('"')[1]
+            ann_line = next(
+                line for line in captured["script"].splitlines() if "info <-" in line
+            )
+            ann_path = ann_line.split('"')[1]
+            captured["n_rows"] = sum(1 for _ in open(ann_path)) - 1
+            pd.DataFrame(
+                {"b": [0.4], "d": [0.3], "c": [0.1], "Residuals": [0.2]},
+                index=["g1"],
+            ).to_csv(out_path, sep="\t")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        rng = np.random.default_rng(0)
+        index = [f"s{i}" for i in range(n_samples)]
+        exp = pd.DataFrame(rng.random((n_samples, 5)), index=index)
+        ann = pd.DataFrame(
+            {
+                "b": [f"b{i % 3}" for i in range(n_samples)],
+                "platform": [f"p{i % 3}" for i in range(n_samples)],  # nested in b
+                "d": [f"d{i % 2}" for i in range(n_samples)],
+                "c": [f"c{i % 6}" for i in range(n_samples)],
+            },
+            index=index,
+        )
+        columns = MetricColumns(
+            batch="b",
+            bio="d",
+            cohort="c",
+            batch_cols=("b", "platform"),
+            bio_cols=("d",),
+            predict_class_col="d",
+        )
+        result = g.compute_group_f(exp, ann, columns, max_samples=max_samples)
+        return result, captured
+
+    def test_formula_has_only_random_effects(self, monkeypatch):
+        result, captured = self._run(monkeypatch)
+        assert 'as.formula("~ (1|b) + (1|d) + (1|c)")' in captured["script"]
+        assert "platform" not in captured["script"]
+        assert result["vp_median_b"] == pytest.approx(0.4)
+        assert np.isnan(result["vp_median_platform"])
+        assert result["vp_n_samples_used"] == 60
+
+    def test_large_inputs_are_subsampled_per_batch(self, monkeypatch):
+        result, captured = self._run(monkeypatch, n_samples=300, max_samples=90)
+        assert result["vp_n_samples_used"] == 90
+        assert captured["n_rows"] == 90

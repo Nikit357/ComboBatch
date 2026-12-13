@@ -40,6 +40,12 @@ from combobatch.postremoval import PostRemovalError, apply_post_removal
 # what `dataio` infers a tab separator from.
 MATRIX_SUFFIX = ".tsv.gz"
 
+# The imputation cache under ``prepared/`` is Parquet, not TSV: a TSV round trip re-parses
+# printed decimals, so a job reading the cache got inputs up to 1 ulp (float64) or
+# ~6e-8 relative (float32) away from a job that imputed in memory. Parquet keeps the
+# dtype and every bit, so both paths feed the method the same matrix.
+PREPARED_SUFFIX = ".parquet"
+
 MANIFEST_KEY = "run_manifest.json"
 
 
@@ -144,6 +150,26 @@ def load_inputs(cfg: RunConfig) -> tuple[pd.DataFrame, pd.DataFrame]:
     return exp_df, ann_df
 
 
+def prepared_keys(imp_sel: ImputationSelection) -> tuple[str, str]:
+    """
+    Return the ``prepared/`` keys of the cached expression and annotation of one imputer.
+
+    Parameters
+    ----------
+    imp_sel
+        The imputation strategy and its parameters.
+
+    Returns
+    -------
+    ``(exp_key, ann_key)``, relative to the run's output root.
+    """
+    tag = encode_param_tag(_non_default_imputer_params(imp_sel))
+    return (
+        f"prepared/{build_prepared_key(imp_sel.name, tag, 'exp')}{PREPARED_SUFFIX}",
+        f"prepared/{build_prepared_key(imp_sel.name, tag, 'ann')}{PREPARED_SUFFIX}",
+    )
+
+
 def prepare(
     cfg: RunConfig,
     imp_sel: ImputationSelection,
@@ -183,9 +209,7 @@ def prepare(
     The prepared data and the imputation report that goes into every sidecar.
     """
     log = get_logger()
-    tag = encode_param_tag(_non_default_imputer_params(imp_sel))
-    exp_key = f"prepared/{build_prepared_key(imp_sel.name, tag, 'exp')}{MATRIX_SUFFIX}"
-    ann_key = f"prepared/{build_prepared_key(imp_sel.name, tag, 'ann')}{MATRIX_SUFFIX}"
+    exp_key, ann_key = prepared_keys(imp_sel)
 
     if use_cache and backend.exists(exp_key) and backend.exists(ann_key):
         log.info("Reusing prepared matrix %s", backend.uri(exp_key))

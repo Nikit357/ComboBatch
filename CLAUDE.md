@@ -171,7 +171,8 @@ pip install -e ".[dev]"
 # Tests
 pytest tests/unit -v                       # no network, no R, no Octave; must stay green
 pytest tests/unit/test_registry.py -v      # a single module
-pytest tests/unit/test_hyperparams.py::test_mnn_k_changes_output -v   # a single test
+# a single test — the names are nested in classes; `--collect-only -q` lists them
+pytest "tests/unit/test_hyperparams.py::TestParametersReachTheAlgorithm::test_angel_threshold_controls_how_many_genes_survive" -v
 pytest tests/integration -v                # auto-skips without R / Octave
 pytest tests/e2e -v                        # runs the CLI against examples/example_dataset/
 

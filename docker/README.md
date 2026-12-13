@@ -76,7 +76,10 @@ bash scripts/build_and_push_image.sh
 
 A new GHCR package is **private by default** and the pod then fails to pull with a 403 that
 reads like a missing image. Flip it to public once in the GitHub UI, then confirm
-anonymously with `docker logout ghcr.io && docker pull ghcr.io/nikit357/combobatch:latest`.
+anonymously with `docker logout ghcr.io && docker pull --platform linux/amd64
+ghcr.io/nikit357/combobatch:latest`. The `--platform` flag is needed on an arm64 Mac: the
+image is amd64-only, and without it the pull fails with `no matching manifest for
+linux/arm64/v8`, which looks like a visibility problem and is not one.
 
 **Build with a TLS-inspecting VPN disconnected.** Such a network re-signs HTTPS with a
 private root that the container does not trust, and the build fails at the first HTTPS

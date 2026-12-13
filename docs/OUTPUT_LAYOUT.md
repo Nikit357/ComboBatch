@@ -8,8 +8,8 @@ between them without rewriting a path.
 out/
 ├── run_manifest.json                       # what was run, with fully resolved parameters
 ├── prepared/
-│   ├── strict__exp.tsv.gz                  # imputed matrix, cached per imputation
-│   └── strict__ann.tsv.gz                  # its aligned annotation
+│   ├── strict__exp.parquet                 # imputed matrix, cached per imputation (exact)
+│   └── strict__ann.parquet                 # its aligned annotation
 ├── exp/
 │   ├── strict__10_mnn.tsv.gz               # harmonized matrices
 │   ├── strict__10_mnn__k50.tsv.gz
@@ -72,7 +72,7 @@ the manifest is what makes a result self-describing.
 
 ```json
 {
-  "combobatch_version": "0.1.0",
+  "combobatch_version": "0.1.1",
   "run_id": "example",
   "created_utc": "2026-08-29T18:42:11+00:00",
   "input":   {"expression": "…/example_exp.tsv.gz", "annotation": "…/example_ann.csv"},

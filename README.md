@@ -2,7 +2,7 @@
 
 DOI: [10.5281/zenodo.22755758](https://zenodo.org/records/22755758)
 
-Benchmark **imputation × harmonization** combinations for bulk transcriptomics, and score
+The tool to run and benchmark **imputation × harmonization** combinations for bulk transcriptomics, and to score
 the results with batch-effect quality metrics.
 
 Point ComboBatch at an expression matrix and an annotation table — local or on S3 — name a
@@ -10,7 +10,7 @@ biology column and a batch column, and pick any combination of imputation strate
 harmonization methods. A dispatcher runs the full cross-product in parallel and writes
 harmonized matrices plus, optionally, quality metrics. Everything runs from one Docker image.
 
-> **Status: v0.1.0, feature-complete and untagged.** Every subcommand works and the
+> **Status: v0.1.1, feature-complete and untagged.** Every subcommand works and the
 > example dataset ships with the repository, so the quickstart below runs on a fresh clone
 > with no R, no Octave and no S3 access. The published image has not been built yet — see
 > [`docker/BUILD_AND_PUSH.md`](docker/BUILD_AND_PUSH.md).

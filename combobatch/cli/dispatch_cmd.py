@@ -30,7 +30,12 @@ from combobatch.config import (
     MethodSelection,
     RunConfig,
 )
-from combobatch.logging_utils import get_logger, pin_threads, setup_logging
+from combobatch.logging_utils import (
+    _THREAD_ENV_VARS,
+    get_logger,
+    pin_threads,
+    setup_logging,
+)
 
 # Worker exit codes, mirrored from run_cmd so the dispatcher can act on them.
 EXIT_INSUFFICIENT_MEMORY = run_cmd.EXIT_INSUFFICIENT_MEMORY
@@ -264,6 +269,7 @@ def _worker_command(
     memory_limit_gb: float,
     skip_if_exists: bool,
     log_level: str,
+    threads: int = 1,
 ) -> list[str]:
     """
     Build the argv for one worker.
@@ -304,6 +310,8 @@ def _worker_command(
         str(memory_limit_gb / 2),
         "--log-level",
         log_level,
+        "--threads",
+        str(threads),
         # The dispatcher writes the manifest once, up front; concurrent workers must not
         # race to read-modify-write the same file.
         "--no-manifest",
@@ -372,12 +380,15 @@ def run_dispatcher(
     log_level: str,
     tmp_dir: str,
     only_keys: set[str] | None = None,
+    threads: int = 1,
 ) -> tuple[list[dict[str, Any]], set[str], set[str]]:
     """
     Launch every combination, supervising one subprocess per job.
 
     Parameters
     ----------
+    threads
+        BLAS/OpenMP threads of each worker, set in its environment.
     only_keys
         Restrict the matrix to these job keys. Used by ``--retry-failed``, which must
         rerun exactly the pairs that failed — not the cross-product of the axes those
@@ -433,10 +444,19 @@ def run_dispatcher(
             memory_limit_gb=memory_limit_gb,
             skip_if_exists=skip_if_exists,
             log_level=log_level,
+            threads=threads,
         )
+        # Set, not inherited: pin_threads() never overrides a variable already in the
+        # environment, and pods commonly export OMP_NUM_THREADS=1, so --threads alone
+        # would be ignored by the worker.
+        worker_env = {**os.environ, **{var: str(threads) for var in _THREAD_ENV_VARS}}
 
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=worker_env,
         )
         reader = threading.Thread(
             target=_stream_output, args=(process.stdout, key), daemon=True
@@ -628,6 +648,7 @@ def main(argv: list[str] | None = None) -> int:
             log_level=args.log_level,
             tmp_dir=tmp_dir,
             only_keys=only_keys,
+            threads=args.threads,
         )
 
     failed_so_far = (previously_failed - succeeded) | failed

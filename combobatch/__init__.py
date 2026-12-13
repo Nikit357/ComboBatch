@@ -4,6 +4,6 @@ Public entry points are added in later phases; this module currently exposes onl
 the version so that packaging and the console script resolve.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = ["__version__"]

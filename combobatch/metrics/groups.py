@@ -855,28 +855,36 @@ def compute_group_f(
     columns: MetricColumns,
     *,
     n_genes: int = 2000,
+    max_samples: int = 10_000,
     timeout_s: int = 3600,
 ) -> dict:
     """
-    Partition per-gene variance across the annotation columns, via R's variancePartition.
+    Partition per-gene variance across batch, biology and cohort, via variancePartition.
 
-    The cohort column enters as a random effect and everything else as a fixed effect,
-    matching the donor's model. Runs ``Rscript`` over temporary files rather than rpy2,
-    so it needs no R session in this process.
+    The batch, biology and cohort columns each enter as a random effect
+    (``~ (1|batch) + (1|bio) + (1|cohort)``), as variancePartition recommends for
+    categorical variables. The donor's model put every other annotation column in as a
+    fixed effect; those columns are nested in each other (platform in batch, diagnosis
+    in biology group), so the fixed-effects design was rank deficient and the group
+    failed on every real run. Above ``max_samples`` samples, a subsample drawn per batch
+    in proportion to its size (seed ``RANDOM_SEED``) is fitted. Runs ``Rscript`` over
+    temporary files rather than rpy2, so it needs no R session in this process.
 
     Returns
     -------
-    ``vp_median_{col}`` per column, the batch column's interquartile points, and the
-    median residual variance.
+    ``vp_median_{col}`` for the model columns (NaN for every other metric column), the
+    batch column's interquartile points, the median residual variance and
+    ``vp_n_samples_used``.
     """
     import os
     import subprocess
     import tempfile
 
     result: dict = {}
+    model_cols = list(dict.fromkeys([columns.batch, columns.bio, columns.cohort]))
     available = [
         col
-        for col in columns.all_cols
+        for col in model_cols
         if col in ann_df.columns and ann_df[col].nunique() >= 2
     ]
     if not available:
@@ -888,11 +896,17 @@ def compute_group_f(
                 f"vp_p25_{columns.batch}",
                 f"vp_p75_{columns.batch}",
                 "vp_median_residual",
+                "vp_n_samples_used",
             ],
         )
         return result
 
     rng = np.random.default_rng(RANDOM_SEED)
+    if len(ann_df) > max_samples:
+        keep = _vp_subsample(ann_df[columns.batch], max_samples, rng)
+        exp_df = exp_df.loc[keep]
+        ann_df = ann_df.loc[keep]
+    result["vp_n_samples_used"] = len(ann_df)
     exp_sub = (
         exp_df[rng.choice(exp_df.columns, n_genes, replace=False)]
         if exp_df.shape[1] > n_genes
@@ -908,12 +922,7 @@ def compute_group_f(
         exp_sub.T.to_csv(exp_path, sep="\t")
         ann_df[available].to_csv(ann_path, sep="\t")
 
-        cohort_is_random = columns.cohort in available
-        fixed = [
-            col for col in available if not (cohort_is_random and col == columns.cohort)
-        ]
-        parts = ([f"(1|{columns.cohort})"] if cohort_is_random else []) + fixed
-        formula = "~ " + " + ".join(parts) if parts else "~ 1"
+        formula = "~ " + " + ".join(f"(1|{col})" for col in available)
 
         script = f"""\
 library(variancePartition)
@@ -976,6 +985,34 @@ write.table(as.data.frame(vp), "{out_path}", sep="\\t", quote=FALSE)
         float(vp_df[residual].median()) if residual else np.nan
     )
     return result
+
+
+def _vp_subsample(
+    groups: pd.Series, max_samples: int, rng: np.random.Generator
+) -> pd.Index:
+    """
+    Draw about ``max_samples`` samples, each group in proportion to its size.
+
+    Parameters
+    ----------
+    groups
+        Group label per sample (index = sample IDs).
+    max_samples
+        Target total; every group keeps at least one sample.
+    rng
+        Random generator.
+
+    Returns
+    -------
+    The kept sample IDs, in their original order.
+    """
+    fraction = max_samples / len(groups)
+    kept: list = []
+    for _, members in groups.groupby(groups, sort=True, dropna=False):
+        n_keep = max(1, int(len(members) * fraction))
+        kept.extend(rng.choice(members.index.to_numpy(), n_keep, replace=False))
+    kept_set = set(kept)
+    return groups.index[[name in kept_set for name in groups.index]]
 
 
 # --------------------------------------------------------------------------------------

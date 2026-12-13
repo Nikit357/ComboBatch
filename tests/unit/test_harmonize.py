@@ -164,8 +164,8 @@ class TestPreparedCaching:
         _, _, exp, ann = dataset
         result = prepare(cfg, cfg.imputations[0], exp, ann, backend=_backend(cfg))
         assert not result.from_cache
-        assert _backend(cfg).exists("prepared/strict__exp.tsv.gz")
-        assert _backend(cfg).exists("prepared/strict__ann.tsv.gz")
+        assert _backend(cfg).exists("prepared/strict__exp.parquet")
+        assert _backend(cfg).exists("prepared/strict__ann.parquet")
 
     def test_second_call_reads_the_cache(self, config, dataset):
         cfg = config()
@@ -180,8 +180,28 @@ class TestPreparedCaching:
         cfg = config(imputations=(ImputationSelection(name="knn", max_na_frac=0.5),))
         _, _, exp, ann = dataset
         prepare(cfg, cfg.imputations[0], exp, ann, backend=_backend(cfg))
-        assert _backend(cfg).exists("prepared/knn__max_na_frac0.5__exp.tsv.gz")
-        assert not _backend(cfg).exists("prepared/knn__exp.tsv.gz")
+        assert _backend(cfg).exists("prepared/knn__max_na_frac0.5__exp.parquet")
+        assert not _backend(cfg).exists("prepared/knn__exp.parquet")
+
+    def test_cache_hit_is_bit_identical_to_the_computed_frame(self, config):
+        import numpy as np
+
+        exp, ann = make_expression(n_samples=25, n_genes=12)
+        # Values whose printed decimal does not parse back to the same float: the TSV
+        # cache of 0.1.0 moved them by up to 1 ulp (float64) or ~6e-8 (float32).
+        rng = np.random.default_rng(7)
+        exp = pd.DataFrame(
+            rng.random(exp.shape) * 13.0, index=exp.index, columns=exp.columns
+        )
+        exp = exp.astype({col: np.float32 for col in exp.columns[:6]})
+        cfg = config()
+        backend = _backend(cfg)
+        first = prepare(cfg, cfg.imputations[0], exp, ann, backend=backend)
+        again = prepare(cfg, cfg.imputations[0], exp, ann, backend=backend)
+        assert again.from_cache
+        assert again.exp_df.equals(first.exp_df)
+        assert list(again.exp_df.dtypes) == list(first.exp_df.dtypes)
+        assert again.exp_df.index.equals(first.exp_df.index)
 
     def test_strict_uses_a_zero_ceiling_not_the_shared_default(self, config, dataset):
         exp, ann = make_expression(n_samples=20, n_genes=30)

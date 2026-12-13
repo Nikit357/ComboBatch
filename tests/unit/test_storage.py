@@ -121,6 +121,20 @@ class TestS3Backend:
         s3.delete("x.txt")
         assert s3.exists("x.txt") is False
 
+    def test_large_writes_go_through_multipart_upload(self, s3):
+        calls = []
+        real = s3._client.upload_fileobj
+
+        def spy(fileobj, bucket, key, *args, **kwargs):
+            calls.append(key)
+            return real(fileobj, bucket, key, *args, **kwargs)
+
+        s3._client.upload_fileobj = spy
+        payload = bytes(range(256)) * 40_000  # ~10 MB: above the 8 MB multipart floor
+        s3.write_bytes("big.bin", payload)
+        assert calls == ["prefix/big.bin"]
+        assert s3.read_bytes("big.bin") == payload
+
     def test_root_and_uri(self, s3):
         assert s3.root == f"s3://{BUCKET}/prefix"
         assert s3.uri("exp/x") == f"s3://{BUCKET}/prefix/exp/x"
