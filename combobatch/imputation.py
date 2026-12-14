@@ -30,6 +30,7 @@ import pandas as pd
 from combobatch.methods.base import HyperParam
 from combobatch.methods.rinterop import (
     as_numpy,
+    matrix_to_r,
     py2rpy,
     r_arglist,
     r_gc,
@@ -173,7 +174,11 @@ def _impute_softimpute(
         {name: value for name, value in supplied.items() if value is not None}
     )
 
-    ro.globalenv["cb_mat"] = base.as_matrix(py2rpy(exp_df))
+    # One R matrix, never a data.frame: a data.frame with more than ~25,000 gene
+    # columns overflows R's protect stack (plan 261214); the doubles are the same.
+    ro.globalenv["cb_mat"] = matrix_to_r(
+        exp_df.to_numpy(), exp_df.index, exp_df.columns
+    )
     ro.r(f"cb_fit <- softImpute::softImpute(cb_mat, {r_arglist(r_args)})")
     completed = as_numpy(ro.r("softImpute::complete(cb_mat, cb_fit)"))
     ro.r("rm(cb_mat, cb_fit)")

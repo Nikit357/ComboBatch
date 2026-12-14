@@ -259,7 +259,7 @@ def write_failed_log(backend: storage.StorageBackend, key: str, keys: set[str]) 
     backend.write_bytes(key, ("\n".join(sorted(keys)) + "\n").encode())
 
 
-def _worker_command(
+def worker_command(
     cfg: RunConfig,
     imp_sel: ImputationSelection,
     method_sel: MethodSelection,
@@ -349,6 +349,10 @@ def _worker_command(
     return command
 
 
+# The old private name, kept for callers written against 0.1.1.
+_worker_command = worker_command
+
+
 def _params_flag(target: str, params: dict[str, Any]) -> str:
     """Re-encode a parameter dict into the ``--*-params`` grammar the worker parses."""
 
@@ -435,7 +439,7 @@ def run_dispatcher(
         log.info("START %s | %.1f GB free", key, free_gb())
 
         out_json = os.path.join(tmp_dir, f"{key}.json")
-        command = _worker_command(
+        command = worker_command(
             cfg,
             imp_sel,
             method_sel,
@@ -478,9 +482,18 @@ def run_dispatcher(
             backend, name = storage.resolve(out_json)
             rows = dataio.read_json(backend, name)
         elif process.returncode == EXIT_INSUFFICIENT_MEMORY:
-            log.error("%s exited for want of memory", key)
+            log.error("%s refused to start: not enough free memory", key)
         elif process.returncode != 0:
-            log.error("%s exited with code %d", key, process.returncode)
+            log.error(
+                "%s exited with code %d%s",
+                key,
+                process.returncode,
+                (
+                    " (R fatal error or usage error; see the lines above)"
+                    if process.returncode == 2
+                    else ""
+                ),
+            )
 
         return JobResult(key, process.returncode, elapsed, rows)
 

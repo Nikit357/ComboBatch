@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import itertools
 import math
-import threading
+import time
 import traceback
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -24,7 +24,13 @@ from typing import Any, Sequence
 import numpy as np
 import pandas as pd
 
-from combobatch.logging_utils import get_logger
+from combobatch.logging_utils import get_logger, worker_threads
+from combobatch.metrics.parallel import (
+    DeadlineExceeded,
+    chunks,
+    ordered_map,
+    shared,
+)
 from combobatch.metrics.panels import Panel, resolve_panel
 
 RANDOM_SEED = 42
@@ -41,6 +47,15 @@ DEFAULT_DSC_PERMUTATIONS = 999
 DEFAULT_ASW_MAX_SAMPLES = 2000
 DEFAULT_KS_GENES = 1000
 DEFAULT_D1_TIMEOUT_S = 3600
+# Below this many samples the process start-up (~2 s per pool) costs more than the
+# loops it would split, so groups A, B and D stay serial. The values are the same
+# either way (plan 261214).
+PARALLEL_MIN_SAMPLES = 5000
+
+
+def _metric_jobs(n_samples: int) -> int:
+    """Processes for the parallel loops of groups A, B and D on ``n_samples`` rows."""
+    return worker_threads() if n_samples >= PARALLEL_MIN_SAMPLES else 1
 
 
 @dataclass(frozen=True)
@@ -307,6 +322,35 @@ def _dsc_score(coords_2d: np.ndarray, labels: np.ndarray) -> float:
     return between / within
 
 
+DSC_PERMUTATION_BLOCK = 50
+
+
+def _a_column_task(mask: np.ndarray, labels: np.ndarray, n_pcs: int) -> list[float]:
+    """Group A worker: ``_r2_anova_pc`` of the first ``n_pcs`` PCs for one column."""
+    pca_coords = shared("pca")
+    return [_r2_anova_pc(pca_coords[mask, i], labels) for i in range(n_pcs)]
+
+
+def _dsc_block_task(
+    state: dict, n_draws: int, labels: np.ndarray, observed: float
+) -> int:
+    """
+    Group A worker: score ``n_draws`` DSC permutations and count the extreme ones.
+
+    The generator is rebuilt from the parent's saved state, so the permutations are
+    exactly the ones the serial loop draws at this point of the sequence.
+    """
+    subset = shared("dsc_coords")
+    rng = np.random.default_rng()
+    rng.bit_generator.state = state
+    n_extreme = 0
+    for _ in range(n_draws):
+        score = _dsc_score(subset, rng.permutation(labels))
+        if not np.isnan(score) and score >= observed:
+            n_extreme += 1
+    return n_extreme
+
+
 def compute_group_a(
     pca_coords: np.ndarray,
     eigenvalues: np.ndarray,
@@ -318,6 +362,11 @@ def compute_group_a(
     """
     Decompose PCA variance by each annotation column.
 
+    The per-column ANOVAs and the DSC permutations run over the worker's threads
+    (``OMP_NUM_THREADS``) in separate processes; every value is computed exactly as in
+    the serial loop and combined in the same order, so the result is identical
+    (plan 261214).
+
     Returns
     -------
     ``r2_{col}`` (mean over the first ten PCs), ``r2_pc{i}_{col}`` per batch column,
@@ -325,40 +374,51 @@ def compute_group_a(
     permutation p-value.
     """
     result: dict = {}
+    n_jobs = _metric_jobs(pca_coords.shape[0])
     n_pcs_mean = min(10, pca_coords.shape[1])
     n_pcs_pcr = min(100, pca_coords.shape[1])
 
+    # One ANOVA r² per (column, PC); the first ten serve r2_ / r2_pc, all of them PCR.
+    usable = {col: _usable_mask(ann_df, col) for col in columns.all_cols}
+    task_cols = [col for col in columns.all_cols if usable[col] is not None]
+    n_pcs_needed = max(n_pcs_mean, n_pcs_pcr)
+    r2_by_col = dict(
+        zip(
+            task_cols,
+            ordered_map(
+                _a_column_task,
+                [
+                    (usable[col], _labels_for(ann_df, col), n_pcs_needed)
+                    for col in task_cols
+                ],
+                n_jobs,
+                arrays={"pca": pca_coords},
+            ),
+        )
+    )
+
     for col in columns.all_cols:
-        mask = _usable_mask(ann_df, col)
-        if mask is None:
+        if usable[col] is None:
             result[f"r2_{col}"] = np.nan
             continue
-        labels = _labels_for(ann_df, col)
-        result[f"r2_{col}"] = float(
-            np.nanmean(
-                [_r2_anova_pc(pca_coords[mask, i], labels) for i in range(n_pcs_mean)]
-            )
-        )
+        result[f"r2_{col}"] = float(np.nanmean(r2_by_col[col][:n_pcs_mean]))
 
     for col in columns.batch_cols:
-        mask = _usable_mask(ann_df, col)
+        mask = usable.get(col, _usable_mask(ann_df, col))
         if mask is None:
             _nan_keys(result, [f"r2_pc{i}_{col}" for i in range(1, n_pcs_mean + 1)])
             continue
-        labels = _labels_for(ann_df, col)
         for i in range(n_pcs_mean):
-            result[f"r2_pc{i + 1}_{col}"] = _r2_anova_pc(pca_coords[mask, i], labels)
+            result[f"r2_pc{i + 1}_{col}"] = r2_by_col[col][i]
 
     total_variance = eigenvalues[:n_pcs_pcr].sum()
     for col in columns.all_cols:
-        mask = _usable_mask(ann_df, col)
-        if mask is None or total_variance < 1e-12:
+        if usable[col] is None or total_variance < 1e-12:
             result[f"pcr_{col}"] = np.nan
             continue
-        labels = _labels_for(ann_df, col)
         weighted = 0.0
         for i in range(n_pcs_pcr):
-            r2 = _r2_anova_pc(pca_coords[mask, i], labels)
+            r2 = r2_by_col[col][i]
             if not np.isnan(r2):
                 weighted += eigenvalues[i] * r2
         result[f"pcr_{col}"] = float(1.0 - weighted / total_variance)
@@ -375,12 +435,18 @@ def compute_group_a(
         if np.isnan(observed):
             _nan_keys(result, [f"dsc_{col}", f"dsc_pvalue_{col}"])
             continue
+        # The parent walks the generator through the same sequence of permutations
+        # the serial loop draws and records its state at the start of every block;
+        # each worker replays its block from that state.
         rng = np.random.default_rng(RANDOM_SEED)
+        tasks = []
+        for first in range(0, n_dsc_permutations, DSC_PERMUTATION_BLOCK):
+            n_draws = min(DSC_PERMUTATION_BLOCK, n_dsc_permutations - first)
+            tasks.append((rng.bit_generator.state, n_draws, labels, observed))
+            for _ in range(n_draws):
+                rng.permutation(labels)
         n_extreme = sum(
-            1
-            for _ in range(n_dsc_permutations)
-            for score in [_dsc_score(subset, rng.permutation(labels))]
-            if not np.isnan(score) and score >= observed
+            ordered_map(_dsc_block_task, tasks, n_jobs, arrays={"dsc_coords": subset})
         )
         result[f"dsc_{col}"] = float(observed)
         # +1 to both: the observed value is itself one draw from the null, so the
@@ -518,6 +584,33 @@ def _silhouette(
     return coords[idx], labels[idx]
 
 
+def _cms_chunk_task(
+    start: int, stop: int, labels: np.ndarray, unique: np.ndarray
+) -> list[float]:
+    """Group B worker: the CMS Anderson-Darling p-values of samples ``start:stop``."""
+    from scipy.stats import anderson_ksamp
+
+    distances = shared("cms_distances")
+    indices = shared("cms_indices")
+    p_values: list[float] = []
+    for i in range(start, stop):
+        neighbour_labels = labels[indices[i, 1:]]
+        neighbour_distances = np.asarray(distances[i, 1:])
+        samples = [neighbour_distances[neighbour_labels == level] for level in unique]
+        samples = [group for group in samples if len(group) > 0]
+        if len(samples) < 2:
+            continue
+        try:
+            outcome = anderson_ksamp(samples)
+            try:
+                p_values.append(float(outcome.pvalue))
+            except AttributeError:
+                p_values.append(float(outcome.significance_level) / 100.0)
+        except Exception:
+            pass
+    return p_values
+
+
 def compute_group_b(
     pca_coords: np.ndarray,
     ann_df: pd.DataFrame,
@@ -622,24 +715,19 @@ def compute_group_b(
         neighbours.fit(subset)
         distances, indices = neighbours.kneighbors(subset)
         unique = np.unique(labels)
-        p_values: list[float] = []
-        for i in range(n):
-            neighbour_labels = labels[indices[i, 1:]]
-            neighbour_distances = distances[i, 1:]
-            samples = [
-                neighbour_distances[neighbour_labels == level] for level in unique
-            ]
-            samples = [group for group in samples if len(group) > 0]
-            if len(samples) < 2:
-                continue
-            try:
-                outcome = anderson_ksamp(samples)
-                try:
-                    p_values.append(float(outcome.pvalue))
-                except AttributeError:
-                    p_values.append(float(outcome.significance_level) / 100.0)
-            except Exception:
-                pass
+        # One Anderson-Darling test per sample, in ordered chunks over the worker's
+        # threads; the p-values are concatenated in sample order (plan 261214).
+        n_jobs = _metric_jobs(n)
+        p_values = [
+            value
+            for part in ordered_map(
+                _cms_chunk_task,
+                [(start, stop, labels, unique) for start, stop in chunks(n, n_jobs)],
+                n_jobs,
+                arrays={"cms_distances": distances, "cms_indices": indices},
+            )
+            for value in part
+        ]
         if p_values:
             result[f"cms_mean_{col}"] = float(np.mean(p_values))
             result[f"cms_fraction_mixed_{col}"] = float(
@@ -694,31 +782,129 @@ def compute_group_c(
 # --------------------------------------------------------------------------------------
 
 
-def _ks_pairwise(exp_sub: pd.DataFrame, labels: np.ndarray) -> tuple[float, float]:
-    """Mean KS statistic and BH-significant fraction over all group pairs and genes."""
-    from scipy.stats import ks_2samp
-    from statsmodels.stats.multitest import multipletests
+KS_CHUNKS_PER_JOB = 64
 
-    unique = np.unique(labels)
-    if len(unique) < 2:
-        return np.nan, np.nan
+
+def _numeric_values(frame: pd.DataFrame) -> np.ndarray:
+    """The frame's values with its own dtype when uniform (float32 stays float32)."""
+    dtypes = set(frame.dtypes)
+    return frame.to_numpy() if len(dtypes) == 1 else frame.to_numpy(dtype=float)
+
+
+def _ks_pairs_task(n_levels: int, start: int, stop: int) -> tuple[list, list]:
+    """
+    Group D worker: KS tests of level pairs ``start:stop`` of
+    ``itertools.combinations(range(n_levels), 2)``, every gene, in the serial order.
+    """
+    from scipy.stats import ks_2samp
+
+    values = shared("ks_values")
+    order = shared("ks_order")
+    offsets = shared("ks_offsets")
     statistics: list[float] = []
     p_values: list[float] = []
-    for first, second in itertools.combinations(unique, 2):
-        mask_a = labels == first
-        mask_b = labels == second
-        for gene in exp_sub.columns:
-            x = exp_sub.loc[mask_a, gene].dropna().values
-            y = exp_sub.loc[mask_b, gene].dropna().values
+    pairs = itertools.islice(itertools.combinations(range(n_levels), 2), start, stop)
+    for first, second in pairs:
+        block_a = np.asarray(values[order[offsets[first] : offsets[first + 1]]])
+        block_b = np.asarray(values[order[offsets[second] : offsets[second + 1]]])
+        for gene in range(values.shape[1]):
+            x = block_a[:, gene]
+            x = x[~np.isnan(x)]
+            y = block_b[:, gene]
+            y = y[~np.isnan(y)]
             if len(x) < 3 or len(y) < 3:
                 continue
             statistic, p_value = ks_2samp(x, y)
             statistics.append(float(statistic))
             p_values.append(float(p_value))
+    return statistics, p_values
+
+
+def _ks_pairwise(
+    exp_sub: pd.DataFrame,
+    labels: np.ndarray,
+    *,
+    n_jobs: int = 1,
+    deadline: float | None = None,
+) -> tuple[float, float]:
+    """
+    Mean KS statistic and BH-significant fraction over all group pairs and genes.
+
+    The pairs are split into ordered chunks over ``n_jobs`` processes; the statistics
+    are concatenated in the serial order (pairs of ``np.unique(labels)``, then genes),
+    so the mean and the BH correction are identical to the serial loop. The rows of a
+    level keep their order, so each test sees the same arrays as
+    ``exp_sub.loc[labels == level, gene].dropna()``.
+
+    Raises
+    ------
+    DeadlineExceeded
+        When ``deadline`` (``time.monotonic()``) passes first.
+    """
+    from statsmodels.stats.multitest import multipletests
+
+    unique, codes = np.unique(labels, return_inverse=True)
+    if len(unique) < 2:
+        return np.nan, np.nan
+    order = np.argsort(codes, kind="stable")
+    offsets = np.concatenate(
+        [[0], np.cumsum(np.bincount(codes, minlength=len(unique)))]
+    )
+    n_pairs = len(unique) * (len(unique) - 1) // 2
+    parts = ordered_map(
+        _ks_pairs_task,
+        [
+            (len(unique), first, last)
+            for first, last in chunks(n_pairs, n_jobs, per_job=KS_CHUNKS_PER_JOB)
+        ],
+        n_jobs,
+        arrays={
+            "ks_values": _numeric_values(exp_sub),
+            "ks_order": order,
+            "ks_offsets": offsets,
+        },
+        deadline=deadline,
+    )
+    statistics = [value for part in parts for value in part[0]]
+    p_values = [value for part in parts for value in part[1]]
     if not statistics:
         return np.nan, np.nan
     _, adjusted, _, _ = multipletests(p_values, method="fdr_bh")
     return float(np.mean(statistics)), float(np.mean(adjusted < 0.05))
+
+
+def _ks_within_batch_task(
+    units: list[tuple[np.ndarray, np.ndarray]],
+) -> tuple[list, list]:
+    """
+    Group D worker for D2: per batch, each cohort against the rest of the batch.
+
+    ``units`` = ``(rows of the batch, cohort labels of those rows)`` in the serial
+    batch order; cohorts in ``np.unique`` order, then genes, as the serial loop.
+    """
+    from scipy.stats import ks_2samp
+
+    values = shared("d2_values")
+    statistics: list[float] = []
+    p_values: list[float] = []
+    for rows, cohort_labels in units:
+        pooled = np.asarray(values[rows])
+        for cohort_level in np.unique(cohort_labels):
+            selected = cohort_labels == cohort_level
+            rest = ~selected
+            if selected.sum() < 3 or rest.sum() < 3:
+                continue
+            for gene in range(pooled.shape[1]):
+                x = pooled[selected, gene]
+                x = x[~np.isnan(x)]
+                y = pooled[rest, gene]
+                y = y[~np.isnan(y)]
+                if len(x) < 3 or len(y) < 3:
+                    continue
+                statistic, p_value = ks_2samp(x, y)
+                statistics.append(float(statistic))
+                p_values.append(float(p_value))
+    return statistics, p_values
 
 
 def compute_group_d(
@@ -732,16 +918,20 @@ def compute_group_d(
     """
     Compare per-gene distributions between groups.
 
-    D1 is all-pairwise Kolmogorov-Smirnov over a gene sample, bounded by a hard timeout
-    because its cost is quadratic in the number of batches. D2 asks whether cohort
-    identity still separates samples *within* one batch. D3 is the per-gene coefficient
-    of variation across group means.
+    D1 is all-pairwise Kolmogorov-Smirnov over a gene sample. Its cost is quadratic in
+    the number of levels, so each column gets its own ``timeout_s`` budget: a column
+    that exceeds it records NaN and ``error_D1_<col> = "timeout"``, and the other
+    columns keep their values (until 0.1.1 one budget covered every column, and one
+    slow column wiped them all out; plan 261214). D2 asks whether cohort identity still
+    separates samples *within* one batch. D3 is the per-gene coefficient of variation
+    across group means. D1 and D2 run over the worker's threads in ordered chunks, with
+    values identical to the serial loops.
     """
-    from scipy.stats import ks_2samp
     from statsmodels.stats.multitest import multipletests
 
     log = get_logger()
     result: dict = {}
+    n_jobs = _metric_jobs(len(exp_df))
 
     rng = np.random.default_rng(RANDOM_SEED)
     if exp_df.shape[1] > n_genes_max:
@@ -750,65 +940,62 @@ def compute_group_d(
         exp_sub = exp_df
 
     d1_cols = tuple(dict.fromkeys([*columns.batch_cols, columns.cohort]))
-    d1_result: dict = {}
-    d1_error: str | None = None
-
-    def _run_d1() -> None:
-        nonlocal d1_error
+    d1_failed: list[str] = []
+    for col in d1_cols:
+        keys = [f"ks_mean_D_{col}", f"ks_frac_sig_{col}"]
+        mask = _usable_mask(ann_df, col)
+        if mask is None:
+            _nan_keys(result, keys)
+            continue
+        labels = _labels_for(ann_df, col)
+        aligned = exp_sub.loc[ann_df[col].notna()]
+        started = time.monotonic()
         try:
-            for col in d1_cols:
-                mask = _usable_mask(ann_df, col)
-                if mask is None:
-                    _nan_keys(d1_result, [f"ks_mean_D_{col}", f"ks_frac_sig_{col}"])
-                    continue
-                labels = _labels_for(ann_df, col)
-                aligned = exp_sub.loc[ann_df[col].notna()]
-                mean_d, frac_sig = _ks_pairwise(aligned, labels)
-                d1_result[f"ks_mean_D_{col}"] = mean_d
-                d1_result[f"ks_frac_sig_{col}"] = frac_sig
+            mean_d, frac_sig = _ks_pairwise(
+                aligned, labels, n_jobs=n_jobs, deadline=started + timeout_s
+            )
+        except DeadlineExceeded:
+            log.warning(
+                "group D: D1 %s timed out after %ds — recording nulls", col, timeout_s
+            )
+            _nan_keys(result, keys)
+            result[f"error_D1_{col}"] = "timeout"
+            d1_failed.append(f"{col}: timeout")
+            continue
         except Exception:
-            d1_error = traceback.format_exc()
-
-    worker = threading.Thread(target=_run_d1, daemon=True)
-    worker.start()
-    worker.join(timeout=timeout_s)
-
-    if worker.is_alive():
-        log.warning("group D: D1 timed out after %ds — recording nulls", timeout_s)
-        for col in d1_cols:
-            _nan_keys(result, [f"ks_mean_D_{col}", f"ks_frac_sig_{col}"])
-        result["error_D1"] = "timeout"
-    elif d1_error:
-        log.error("group D: D1 failed:\n%s", d1_error)
-        for col in d1_cols:
-            _nan_keys(result, [f"ks_mean_D_{col}", f"ks_frac_sig_{col}"])
-        result["error_D1"] = d1_error
-    else:
-        result.update(d1_result)
+            trace = traceback.format_exc()
+            log.error("group D: D1 %s failed:\n%s", col, trace)
+            _nan_keys(result, keys)
+            result[f"error_D1_{col}"] = trace
+            d1_failed.append(f"{col}: failed")
+            continue
+        result[keys[0]] = mean_d
+        result[keys[1]] = frac_sig
+    if d1_failed:
+        # Summary key kept for readers of 0.1.1 sidecars, which had only this one.
+        result["error_D1"] = "; ".join(d1_failed)
 
     batch, cohort = columns.batch, columns.cohort
     if batch in ann_df.columns and cohort in ann_df.columns and batch != cohort:
-        statistics: list[float] = []
-        p_values: list[float] = []
+        units = []
         for level in ann_df[batch].unique():
             in_batch = (ann_df[batch] == level).values
             cohort_labels = ann_df.loc[in_batch, cohort].astype(str).values
             if len(np.unique(cohort_labels)) < 2:
                 continue
-            pooled = exp_sub.loc[in_batch]
-            for cohort_level in np.unique(cohort_labels):
-                selected = cohort_labels == cohort_level
-                rest = ~selected
-                if selected.sum() < 3 or rest.sum() < 3:
-                    continue
-                for gene in exp_sub.columns:
-                    x = pooled.loc[selected, gene].dropna().values
-                    y = pooled.loc[rest, gene].dropna().values
-                    if len(x) < 3 or len(y) < 3:
-                        continue
-                    statistic, p_value = ks_2samp(x, y)
-                    statistics.append(float(statistic))
-                    p_values.append(float(p_value))
+            units.append((np.flatnonzero(in_batch), cohort_labels))
+        tasks = [
+            (units[first:last],)
+            for first, last in chunks(len(units), n_jobs, per_job=KS_CHUNKS_PER_JOB)
+        ]
+        parts = ordered_map(
+            _ks_within_batch_task,
+            tasks,
+            n_jobs,
+            arrays={"d2_values": _numeric_values(exp_sub)},
+        )
+        statistics = [value for part in parts for value in part[0]]
+        p_values = [value for part in parts for value in part[1]]
         if statistics:
             _, adjusted, _, _ = multipletests(p_values, method="fdr_bh")
             result["ks_cohort_within_batch_mean_D"] = float(np.mean(statistics))

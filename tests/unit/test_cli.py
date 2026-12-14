@@ -352,7 +352,7 @@ class TestRunExitCodes:
             run_cmd.main([*dataset, "--imputation", "strict", "--method", "nope"]) == 3
         )
 
-    def test_insufficient_memory_exits_two(self, dataset, monkeypatch):
+    def test_insufficient_memory_exits_75(self, dataset, monkeypatch):
         from combobatch import memory
 
         monkeypatch.setattr(memory, "check_memory", lambda _limit: False)
@@ -368,6 +368,8 @@ class TestRunExitCodes:
             ]
         )
         assert code == run_cmd.EXIT_INSUFFICIENT_MEMORY
+        # Never 2: R's fatal error and argparse usage errors exit 2 (plan 261214).
+        assert code == 75
 
     def test_out_json_is_written_for_the_dispatcher(self, dataset, tmp_path):
         target = tmp_path / "rows.json"

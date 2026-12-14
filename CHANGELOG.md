@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.1.2 — 2026-12-14
+
+Fixes from the 55,324-sample run (expression 2_3_0 harmonization, plan 261214).
+Harmonized matrices and metric values are bit-identical to 0.1.1, with two intended
+exceptions named below (D1 columns that timed out together; no-op jobs now fail).
+
+- **Matrices reach R as one R matrix** (`rinterop.matrix_to_r`). The pandas2ri
+  data.frame route protected one R object per column, and R aborted with
+  "protect(): protection stack overflow" (exit 2) above ~25,000 columns: `03_limma`,
+  `04_sva`, `05_combat`, `06_combat_seq`, `09_ruv`, `10_mnn`, `14_qsmooth`, `22_tmm`,
+  `23_vst` could not run on more than ~25,000 samples. The softimpute imputer used the
+  same route with genes as columns. The new route hands R the same doubles (integer
+  counts stay an R integer matrix).
+- **Memory refusal exits 75**, no longer 2 (`EXIT_INSUFFICIENT_MEMORY`). R's fatal error
+  and argparse usage errors exit 2, and the dispatcher reported them as "exited for
+  want of memory". It now says "refused to start: not enough free memory" for 75 and
+  names exit 2 as an R fatal or usage error.
+- **A method that returns its input fails the job** (`methods.base.MethodNoOpError`).
+  `04_sva` raises it when `num.sv` finds no surrogate variable or `sva()` /
+  `removeBatchEffect()` fail; `09_ruv` with fewer than 3 control genes. Until 0.1.2
+  both silently returned the input, which was written as a corrected matrix. In
+  addition, `run_one_combination` fails any method other than `01_raw` whose output
+  equals its input exactly (`_unchanged`, compared in row blocks).
+  Consequence: a method with nothing to do fails too — e.g. `02_median_scaling` on a
+  subset with a single batch (two best-approach example configs on the example data;
+  `tests/e2e` now overrides them with `17_quantile`).
+- **`16_fsqn_r` runs its batches in parallel `Rscript` processes** when the worker has
+  more than one thread (`OMP_NUM_THREADS`): the same per-batch R code on the same files,
+  so the result is identical; with one thread the embedded-R path is unchanged.
+- **Metric groups A, B and D run their loops over the worker's threads** in loky
+  processes (`metrics/parallel.py`): per-column ANOVAs and DSC permutation blocks (A),
+  CMS tests (B), KS pairs (D1) and within-batch KS (D2). Results are combined in the
+  serial order, so every value is `==` the serial one. Runs below 5,000 samples stay
+  serial (`PARALLEL_MIN_SAMPLES`).
+- **D1 has a time budget per column** (`timeout_s`, default 3,600 s each). A column
+  that exceeds it records NaN and `error_D1_<col> = "timeout"`; the other columns keep
+  their values. `error_D1` remains as a summary (`"<col>: timeout; …"`). Until 0.1.2
+  one budget covered all columns, and one slow column wiped them all out.
+- `dispatch_cmd.worker_command` is public (the private name remains as an alias).
+
 ## 0.1.1 — 2026-12-13
 
 Fixes found on the first large run (expression 2_3_0 harmonization, 55,324 samples).

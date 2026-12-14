@@ -293,6 +293,65 @@ class TestRunOneCombination:
         assert seen["target_group"] in {"Batch0", "Batch1", "Batch2"}
 
 
+class TestNoOpGuard:
+    """Plan 261214 Q4: a method that returns its input fails the job, with no output."""
+
+    def test_a_method_returning_its_input_fails(self, config, monkeypatch):
+        _patch_method_fn(
+            monkeypatch, "13_fsmvn", lambda exp_df, ann_df, **kw: exp_df.copy()
+        )
+        cfg = config(methods=(MethodSelection(name="13_fsmvn"),))
+        rows = run_one_combination(cfg, cfg.imputations[0], cfg.methods[0])
+
+        assert [row["status"] for row in rows] == ["failed"]
+        assert rows[0]["error"].startswith("MethodNoOpError")
+        assert not _backend(cfg).exists("exp/strict__13_fsmvn.tsv.gz")
+        assert not _backend(cfg).exists("metrics/strict__13_fsmvn_metrics.json")
+
+    def test_raw_baseline_is_exempt(self, config):
+        cfg = config()
+        rows = run_one_combination(cfg, cfg.imputations[0], cfg.methods[0])
+        assert [row["status"] for row in rows] == ["ok"]
+
+    def test_one_ulp_counts_as_a_change(self, config, monkeypatch):
+        import numpy as np
+
+        def nudge(exp_df, ann_df, **kw):
+            out = exp_df.astype(float).copy()
+            out.iloc[0, 0] = np.nextafter(out.iloc[0, 0], np.inf)
+            return out
+
+        _patch_method_fn(monkeypatch, "13_fsmvn", nudge)
+        cfg = config(methods=(MethodSelection(name="13_fsmvn"),))
+        rows = run_one_combination(cfg, cfg.imputations[0], cfg.methods[0])
+        assert [row["status"] for row in rows] == ["ok"]
+
+    def test_method_raising_no_op_error_fails(self, config, monkeypatch):
+        from combobatch.methods.base import MethodNoOpError
+
+        def no_surrogates(*args, **kwargs):
+            raise MethodNoOpError("04_sva: num.sv found 0 surrogate variables")
+
+        _patch_method_fn(monkeypatch, "13_fsmvn", no_surrogates)
+        cfg = config(methods=(MethodSelection(name="13_fsmvn"),))
+        rows = run_one_combination(cfg, cfg.imputations[0], cfg.methods[0])
+        assert [row["status"] for row in rows] == ["failed"]
+        assert "num.sv found 0" in rows[0]["error"]
+
+    def test_unchanged_compares_in_blocks(self):
+        import numpy as np
+
+        from combobatch.harmonize import _unchanged
+
+        frame = pd.DataFrame(np.arange(50.0).reshape(25, 2), columns=["a", "b"])
+        frame.iloc[3, 1] = np.nan
+        assert _unchanged(frame, frame.copy(), block=4)
+        changed = frame.copy()
+        changed.iloc[24, 0] = -1.0
+        assert not _unchanged(frame, changed, block=4)
+        assert not _unchanged(frame, frame[["a"]], block=4)
+
+
 class TestPostRemoval:
     def test_disabled_produces_one_untagged_output(self, config):
         cfg = config()

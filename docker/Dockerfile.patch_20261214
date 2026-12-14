@@ -1,0 +1,20 @@
+# Image 20261214 = image 20261213 + ComboBatch 0.1.2, nothing else.
+#
+# 0.1.2 (plan 261214 of the h230 harmonization): matrices reach R as one R matrix (the
+# data.frame route aborted R above ~25,000 samples), memory refusal exits 75, a method
+# that returns its input fails the job, FSQN batches and metric groups A / B / D run in
+# parallel processes with values identical to the serial code.
+#
+# Built on top of the previous image on purpose, like Dockerfile.patch_20261213: every
+# other library keeps its exact bytes (`pip freeze` and R `installed.packages()` diffs
+# against 20261213 confirm it). joblib 1.5.3 (loky) is already in the image.
+#
+#   docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261214 \
+#       -t ghcr.io/nikit357/combobatch:20261214 --push .
+FROM ghcr.io/nikit357/combobatch:20261213
+
+COPY pyproject.toml README.md CHANGELOG.md /app/
+COPY combobatch /app/combobatch
+RUN pip install --no-cache-dir --no-deps /app \
+    && combobatch --version \
+    && python -c "import joblib; print('joblib', joblib.__version__)"

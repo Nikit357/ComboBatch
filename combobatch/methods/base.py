@@ -20,6 +20,17 @@ from combobatch.logging_utils import get_logger
 HARSHNESS_TIERS = ("low", "medium", "high")
 
 
+class MethodNoOpError(RuntimeError):
+    """
+    The method could not correct this matrix and would return its input unchanged.
+
+    Raised instead of handing the input back, so such a job ends as ``failed`` with no
+    matrix written, rather than as an "ok" output identical to ``01_raw`` (Daniil,
+    plan 261214 Q4). ``harmonize.run_one_combination`` raises it as well for any method
+    other than ``01_raw`` whose output equals its input.
+    """
+
+
 @dataclass(frozen=True)
 class HyperParam:
     """One tunable parameter of a method or imputer."""

@@ -20,6 +20,7 @@ import traceback
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from combobatch import dataio, storage
@@ -27,7 +28,7 @@ from combobatch.config import ImputationSelection, MethodSelection, RunConfig
 from combobatch.imputation import IMPUTER_REGISTRY, impute
 from combobatch.logging_utils import get_logger
 from combobatch.methods import METHOD_REGISTRY
-from combobatch.methods.base import resolve_reference_batch
+from combobatch.methods.base import MethodNoOpError, resolve_reference_batch
 from combobatch.params import (
     ParamParseError,
     build_output_key,
@@ -317,6 +318,10 @@ def run_one_combination(
             bio_col=cfg.columns.bio,
             **params,
         )
+        # Daniil, plan 261214 Q4: a method that hands back its input has corrected
+        # nothing; fail the job rather than write a copy of the input as its output.
+        if method_sel.name != RAW_METHOD and _unchanged(prepared.exp_df, harmonized):
+            raise MethodNoOpError(f"{method_sel.name} returned its input unchanged")
     except NotImplementedError as exc:
         # An honest skip: the method cannot run on this data or in this environment, and
         # says so. Distinct from a failure, and never written as an output.
@@ -504,6 +509,38 @@ def _inline_metrics(
         panel=panel,
         predict_classes=cfg.metrics.predict_classes,
     )
+
+
+# The baseline method: returning its input is its purpose, so the no-op guard of
+# run_one_combination exempts it.
+RAW_METHOD = "01_raw"
+
+
+def _unchanged(before: pd.DataFrame, after: pd.DataFrame, block: int = 2000) -> bool:
+    """
+    Report whether a method returned exactly the matrix it was given.
+
+    Same samples, same genes in the same order, and every value equal (NaN equal to
+    NaN). A change of a single value by one ulp counts as a change. The values are
+    compared in blocks of ``block`` rows, so a 55,000-sample matrix never needs a
+    second full copy in memory.
+
+    Returns
+    -------
+    ``True`` when the method corrected nothing.
+    """
+    if not (
+        before.shape == after.shape
+        and before.index.equals(after.index)
+        and before.columns.equals(after.columns)
+    ):
+        return False
+    for start in range(0, len(before), block):
+        left = before.iloc[start : start + block].to_numpy(dtype=float)
+        right = after.iloc[start : start + block].to_numpy(dtype=float)
+        if not np.array_equal(left, right, equal_nan=True):
+            return False
+    return True
 
 
 def _post_removal_variants(cfg: RunConfig) -> list[bool | None]:

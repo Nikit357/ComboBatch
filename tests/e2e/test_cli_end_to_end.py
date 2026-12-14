@@ -292,10 +292,14 @@ class TestBestApproachConfigs:
         # The configs name R-backed methods, which are the benchmark's recommendations.
         # Here the point is that the config drives the CLI correctly end to end, so the
         # method is overridden with a backend-free one and everything else is honoured.
+        # Not 02_median_scaling: two of these subsets leave the example data in a single
+        # batch, where median scaling returns its input unchanged and, since 0.1.2, fails
+        # the job (MethodNoOpError, plan 261214). Quantile normalization changes the
+        # values even within one batch.
         monkeypatch.chdir(REPO_ROOT)
         code = cli_main.main(
             ["run", "--config", str(config), "--out", str(tmp_path),
-             "--method", "02_median_scaling"]
+             "--method", "17_quantile"]
         )  # fmt: skip
         assert code == 0
         assert list((tmp_path / "exp").glob("*.tsv.gz"))

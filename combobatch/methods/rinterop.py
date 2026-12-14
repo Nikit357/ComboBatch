@@ -87,6 +87,58 @@ def py2rpy(obj: Any) -> Any:
         return ro.conversion.py2rpy(obj)
 
 
+def matrix_to_r(values: Any, rownames: Any = None, colnames: Any = None) -> Any:
+    """
+    Return an R matrix holding exactly ``values``, built in one allocation.
+
+    Never pass a samples-wide matrix through :func:`py2rpy` of a DataFrame: pandas2ri
+    builds an R data.frame and protects every column on R's pointer-protection stack
+    (50,000 entries by default), so R aborts with "protect(): protection stack
+    overflow" above about 25,000 columns (55,324-sample run, plan 261214). One numpy
+    array is one R vector with a ``dim`` attribute: one protect, whatever the shape.
+
+    Parameters
+    ----------
+    values
+        2-D array. Integer input becomes an R integer matrix (as an integer DataFrame
+        did), anything else an R double matrix; float32 is widened to float64 exactly,
+        as the data.frame route did.
+    rownames, colnames
+        Optional labels, set as the matrix ``dimnames``.
+
+    Returns
+    -------
+    The R matrix (an rpy2 object).
+    """
+    import numpy as np
+    import rpy2.robjects as ro
+    from rpy2.robjects import numpy2ri
+    from rpy2.robjects.conversion import localconverter
+
+    array = np.asarray(values)
+    kind = np.int32 if np.issubdtype(array.dtype, np.integer) else np.float64
+    array = np.asfortranarray(array, dtype=kind)
+    with localconverter(ro.default_converter + numpy2ri.converter):
+        r_mat = ro.conversion.py2rpy(array)
+    if rownames is not None or colnames is not None:
+        r_mat = ro.r["structure"](
+            r_mat,
+            dimnames=ro.r["list"](
+                (
+                    ro.StrVector([str(name) for name in rownames])
+                    if rownames is not None
+                    else ro.NULL
+                ),
+                (
+                    ro.StrVector([str(name) for name in colnames])
+                    if colnames is not None
+                    else ro.NULL
+                ),
+            ),
+        )
+    return r_mat
+
+
 def rpy2py(obj: Any) -> Any:
     """Convert an R object back to its pandas/numpy equivalent."""
     import rpy2.robjects as ro

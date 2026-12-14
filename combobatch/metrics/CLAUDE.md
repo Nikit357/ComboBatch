@@ -27,6 +27,12 @@ generated `docs/METRICS.md`.
 - **Thread pinning happens in the Python entry point**, before any numeric import. Pod-level
   environment variables do not reach processes launched over SSH.
 - **`panels.py` loads lazily.** Importing this subpackage must not require a marker CSV.
+- **Parallel loops are ordered and exact** (`parallel.py`, plan 261214). Groups A, B and D
+  split independent iterations over `OMP_NUM_THREADS` loky processes and concatenate the
+  results in the serial order; every value must stay `==` the serial one
+  (`tests/unit/test_metrics_parallel.py`). Never vectorize a loop in a way that changes
+  the summation order, and never fork (rpy2's embedded R breaks): loky only. Permutation
+  loops replay the parent's generator state per block. D1 has a time budget per column.
 
 ## Adding a group
 

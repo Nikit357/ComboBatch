@@ -31,7 +31,10 @@ from combobatch.params import ParamParseError, coerce_with_spec, parse_params_ar
 # Exit codes are a contract the dispatcher reads; see cli/CLAUDE.md.
 EXIT_OK = 0
 EXIT_FAILED = 1
-EXIT_INSUFFICIENT_MEMORY = 2
+# Never 2: R's fatal error (e.g. a protect-stack overflow) and argparse usage errors
+# both exit 2, and the dispatcher must not report those as a memory refusal (plan
+# 261214). 75 = EX_TEMPFAIL, "try again later", which is what a memory refusal is.
+EXIT_INSUFFICIENT_MEMORY = 75
 EXIT_MISSING_INPUT = 3
 
 

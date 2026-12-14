@@ -138,11 +138,12 @@ looked like a successful second variant.
 | Code | Meaning |
 |---|---|
 | 0 | success, or cached |
-| 1 | the job failed |
-| 2 | not enough memory to start |
+| 1 | the job failed (including a method that returned its input unchanged: `MethodNoOpError`) |
+| 2 | never set by ComboBatch: R's fatal error (e.g. a protect-stack overflow) or a command-line usage error |
 | 3 | a required input is missing |
+| 75 | not enough memory to start (was 2 before 0.1.2) |
 
-The dispatcher distinguishes all four and records failures in
+The dispatcher distinguishes all of them and records failures in
 `failed_jobs_<run_id>.txt`, which `--retry-failed` reads back. The file is flushed on
 SIGTERM, so a Karpenter eviction or a `kubectl delete` still leaves a resumable run.
 

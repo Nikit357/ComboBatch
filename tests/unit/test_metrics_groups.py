@@ -171,7 +171,10 @@ class TestGroupD:
     def test_a_timeout_records_nulls_rather_than_hanging(self, clean, columns):
         exp, ann = clean
         result = g.compute_group_d(exp, ann, columns, n_genes_max=25, timeout_s=0)
-        assert result["error_D1"] == "timeout"
+        # Since 0.1.2 the budget is per column (plan 261214): the column says why,
+        # and the summary key names the column.
+        assert result["error_D1_batch"] == "timeout"
+        assert result["error_D1"].startswith("batch: timeout")
         assert np.isnan(result["ks_mean_D_batch"])
 
 

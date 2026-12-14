@@ -25,10 +25,16 @@ import tempfile
 import numpy as np
 import pandas as pd
 
-from combobatch.methods.base import assert_rnaseq_only, drop_na_genes
+from combobatch.methods.base import (
+    MethodNoOpError,
+    assert_rnaseq_only,
+    drop_na_genes,
+)
+from combobatch.logging_utils import worker_threads
 from combobatch.methods.python_methods import DEFAULT_CONTROL_GENES
 from combobatch.methods.rinterop import (
     as_numpy,
+    matrix_to_r,
     py2rpy,
     r_arglist,
     r_gc,
@@ -69,7 +75,7 @@ def normalize_limma(
     limma, base = _importr("limma"), _importr("base")
 
     batches = ann_df.loc[exp_df.index, batch_col].astype(str).values
-    r_mat = base.as_matrix(py2rpy(exp_df.T))
+    r_mat = matrix_to_r(exp_df.T.to_numpy(), exp_df.columns, exp_df.index)
     result = as_numpy(limma.removeBatchEffect(r_mat, batch=ro.StrVector(batches)))
     out = pd.DataFrame(result.T, index=exp_df.index, columns=exp_df.columns)
     r_gc()
@@ -84,8 +90,14 @@ def normalize_sva(
 
     Returns
     -------
-    SVA-corrected expression matrix, or the input unchanged when SVA finds no
-    surrogate variables to remove.
+    SVA-corrected expression matrix.
+
+    Raises
+    ------
+    MethodNoOpError
+        When ``num.sv`` finds no surrogate variable, or ``sva()`` /
+        ``removeBatchEffect()`` fail in R: the job fails instead of writing its input
+        back as a corrected matrix (Daniil, plan 261214 Q4).
     """
     require_r_packages("04_sva", ("sva", "limma"))
     from rpy2.rinterface_lib.embedded import RRuntimeError
@@ -100,16 +112,16 @@ def normalize_sva(
     mod0 = ro.r["model.matrix"](ro.Formula("~1"), data=frame)
 
     exp_in, _ = drop_na_genes(exp_df)
-    r_mat = base.as_matrix(py2rpy(exp_in.T))
+    r_mat = matrix_to_r(exp_in.T.to_numpy(), exp_in.columns, exp_in.index)
 
     n_sv = sva.num_sv(r_mat, mod)
     if int(n_sv[0]) == 0:
-        return exp_df.copy()
+        raise MethodNoOpError("04_sva: num.sv found 0 surrogate variables")
 
     try:
         sv_obj = sva.sva(r_mat, mod, mod0, n_sv=n_sv)
-    except RRuntimeError:
-        return exp_df.copy()
+    except RRuntimeError as exc:
+        raise MethodNoOpError(f"04_sva: sva() failed: {exc}") from exc
 
     surrogates = as_numpy(sv_obj.rx2("sv"))
     if surrogates.ndim == 1:
@@ -120,12 +132,10 @@ def normalize_sva(
     try:
         result = limma.removeBatchEffect(
             r_mat,
-            covariates=base.as_matrix(
-                py2rpy(pd.DataFrame(surrogates, index=exp_in.index))
-            ),
+            covariates=matrix_to_r(surrogates, exp_in.index, None),
         )
-    except RRuntimeError:
-        return exp_df.copy()
+    except RRuntimeError as exc:
+        raise MethodNoOpError(f"04_sva: removeBatchEffect() failed: {exc}") from exc
 
     out = pd.DataFrame(as_numpy(result).T, index=exp_in.index, columns=exp_in.columns)
     r_gc()
@@ -148,7 +158,7 @@ def normalize_combat(
 
     batches = ann_df.loc[exp_df.index, batch_col].astype(str).values
     bio = ann_df.loc[exp_df.index, bio_col].fillna("Unknown").astype(str).values
-    r_mat = base.as_matrix(py2rpy(exp_df.T))
+    r_mat = matrix_to_r(exp_df.T.to_numpy(), exp_df.columns, exp_df.index)
 
     if len(set(bio)) >= 2:
         mod = ro.r["model.matrix"](
@@ -180,9 +190,7 @@ def normalize_combat_seq(
     batches = ann_df.loc[exp_df.index, batch_col].astype(str).values
     bio = ann_df.loc[exp_df.index, bio_col].fillna("Unknown").astype(str).values
     counts = np.round(exp_df.values).astype(int).clip(0)
-    r_mat = base.as_matrix(
-        py2rpy(pd.DataFrame(counts.T, index=exp_df.columns, columns=exp_df.index))
-    )
+    r_mat = matrix_to_r(counts.T, exp_df.columns, exp_df.index)
     group = ro.StrVector(bio) if len(set(bio)) >= 2 else ro.rinterface.NULL
 
     result = sva.ComBat_seq(counts=r_mat, batch=ro.StrVector(batches), group=group)
@@ -204,8 +212,13 @@ def normalize_ruv(
 
     Returns
     -------
-    RUV-corrected expression matrix, or the input unchanged when too few control
-    genes are present to estimate unwanted variation.
+    RUV-corrected expression matrix.
+
+    Raises
+    ------
+    MethodNoOpError
+        When fewer than 3 control genes are present, so no unwanted variation can be
+        estimated: the job fails instead of writing its input back (plan 261214 Q4).
     """
     require_r_packages("09_ruv", ("RUVSeq",))
     ro = _ro()
@@ -213,12 +226,10 @@ def normalize_ruv(
 
     present = [gene for gene in control_genes if gene in exp_df.columns]
     if len(present) < 3:
-        return exp_df.copy()
+        raise MethodNoOpError("09_ruv: fewer than 3 control genes present")
 
     counts = np.round(exp_df.values).astype(int).clip(0)
-    r_counts = base.as_matrix(
-        py2rpy(pd.DataFrame(counts.T, index=exp_df.columns, columns=exp_df.index))
-    )
+    r_counts = matrix_to_r(counts.T, exp_df.columns, exp_df.index)
     columns = list(exp_df.columns)
     ctrl_idx = ro.IntVector([columns.index(gene) + 1 for gene in present])
 
@@ -248,7 +259,7 @@ def normalize_mnn(
     batches = ann_df.loc[exp_df.index, batch_col].astype(str)
     exp_in, _ = drop_na_genes(exp_df)
     exp_in = exp_in.clip(lower=0.0)
-    r_mat = base.as_matrix(py2rpy(exp_in.T))
+    r_mat = matrix_to_r(exp_in.T.to_numpy(), exp_in.columns, exp_in.index)
 
     result = batchelor.fastMNN(r_mat, batch=ro.StrVector(batches.values), k=k)
     embedding = as_numpy(ro.r["as.matrix"](ro.r["reducedDim"](result, "corrected")))
@@ -276,7 +287,7 @@ def normalize_qsmooth(
 
     groups = ann_df.loc[exp_df.index, batch_col].astype(str).values
     exp_in, _ = drop_na_genes(exp_df)
-    r_mat = base.as_matrix(py2rpy(exp_in.T))
+    r_mat = matrix_to_r(exp_in.T.to_numpy(), exp_in.columns, exp_in.index)
 
     qs_obj = qsmooth.qsmooth(r_mat, group_factor=ro.StrVector(groups))
     result = as_numpy(qsmooth.qsmoothData(qs_obj))
@@ -306,9 +317,7 @@ def normalize_tmm(
     edger, base = _importr("edgeR"), _importr("base")
 
     counts = np.round(exp_df.values).astype(int).clip(0)
-    r_mat = base.as_matrix(
-        py2rpy(pd.DataFrame(counts.T, index=exp_df.columns, columns=exp_df.index))
-    )
+    r_mat = matrix_to_r(counts.T, exp_df.columns, exp_df.index)
     dge = edger.calcNormFactors(edger.DGEList(counts=r_mat), method=method)
     result = as_numpy(edger.cpm(dge, log=True, prior_count=prior_count))
     out = pd.DataFrame(result.T, index=exp_df.index, columns=exp_df.columns)
@@ -341,9 +350,7 @@ def normalize_vst(
     deseq2, base = _importr("DESeq2"), _importr("base")
 
     counts = np.round(exp_df.values).astype(int).clip(0)
-    r_mat = base.as_matrix(
-        py2rpy(pd.DataFrame(counts.T, index=exp_df.columns, columns=exp_df.index))
-    )
+    r_mat = matrix_to_r(counts.T, exp_df.columns, exp_df.index)
     col_data = ro.DataFrame({"sample": ro.StrVector(list(exp_df.index))})
     dds = deseq2.DESeqDataSetFromMatrix(
         countData=r_mat, colData=col_data, design=ro.Formula("~1")
@@ -374,6 +381,82 @@ def _read_result(path: str, method_name: str, hint: str = "") -> pd.DataFrame:
     return pd.read_csv(path, index_col=0)
 
 
+def _balanced_groups(sizes: list[int], n_groups: int) -> list[list[int]]:
+    """
+    Deal block positions to ``n_groups`` groups of about equal total size.
+
+    Largest first, each to the group with the smallest total so far; within a group
+    the positions keep their original order.
+
+    Returns
+    -------
+    One list of block positions per non-empty group.
+    """
+    totals = [0] * n_groups
+    members: list[list[int]] = [[] for _ in range(n_groups)]
+    for position in sorted(range(len(sizes)), key=lambda i: (-sizes[i], i)):
+        target = totals.index(min(totals))
+        members[target].append(position)
+        totals[target] += sizes[position]
+    return [sorted(group) for group in members if group]
+
+
+def _run_fsqn_groups(
+    header: str, blocks: list[str], sizes: list[int], n_groups: int, td: str
+) -> None:
+    """
+    Run FSQN batch blocks as ``n_groups`` parallel ``Rscript`` processes.
+
+    Each process reads the reference once and runs its own share of the very same
+    per-batch blocks the serial path runs in the embedded R, on the same files, so
+    every ``out_<position>.csv`` is identical to the serial result (plan 261214, V9).
+    Each R process is pinned to one BLAS / OpenMP thread: the parallelism is the
+    processes. 222 batches took about 2 h one after another on 55,324 samples.
+
+    Raises
+    ------
+    RuntimeError
+        If any R process exits non-zero; its last output lines are in the message.
+    """
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    rscript = os.path.join(os.environ.get("R_HOME", ""), "bin", "Rscript")
+    if not os.path.exists(rscript):
+        rscript = "Rscript"
+    env = dict(os.environ)
+    for var in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        env[var] = "1"
+
+    scripts = []
+    for index, group in enumerate(_balanced_groups(sizes, n_groups)):
+        path = os.path.join(td, f"fsqn_group_{index:03d}.R")
+        with open(path, "w") as handle:
+            handle.write(header + "".join(blocks[position] for position in group))
+        scripts.append(path)
+
+    def run(path: str) -> None:
+        done = subprocess.run(
+            [rscript, "--no-save", "--no-restore", path],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if done.returncode != 0:
+            tail = "\n".join((done.stdout + done.stderr).splitlines()[-20:])
+            raise RuntimeError(f"16_fsqn_r: {os.path.basename(path)} failed:\n{tail}")
+
+    with ThreadPoolExecutor(max_workers=len(scripts)) as pool:
+        for future in [pool.submit(run, path) for path in scripts]:
+            future.result()
+
+
 def normalize_fsqn_r(
     exp_df: pd.DataFrame,
     ann_df: pd.DataFrame,
@@ -389,6 +472,10 @@ def normalize_fsqn_r(
     in samples x genes orientation, which is what FSQN expects. Reference samples pass
     through unchanged. With no reference present this degenerates to per-gene quantile
     normalization over all samples.
+
+    With more than one worker thread (``OMP_NUM_THREADS``), the batches are split into
+    that many groups run as parallel ``Rscript`` processes; each batch is computed
+    exactly as in the serial path, so the result is identical.
 
     Returns
     -------
@@ -439,13 +526,18 @@ def normalize_fsqn_r(
                 write.csv(out, {r_literal(batch_out)}, row.names=TRUE)
                 """)
 
-        _run_r(f"""
+        header = f"""
             library(FSQN)
             ref         <- as.matrix(read.csv({r_literal(ref_path)}, row.names=1,
                                               check.names=FALSE))
             n_ref_genes <- ncol(ref)
-            {''.join(blocks)}
-            """)
+            """
+        sizes = [int((groups == batch).sum()) for batch in non_reference]
+        n_groups = min(worker_threads(), len(blocks))
+        if n_groups <= 1:
+            _run_r(header + "".join(blocks))
+        else:
+            _run_fsqn_groups(header, blocks, sizes, n_groups, td)
 
         parts = [reference]
         for position, batch in enumerate(non_reference):

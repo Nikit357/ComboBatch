@@ -10,7 +10,7 @@ biology column and a batch column, and pick any combination of imputation strate
 harmonization methods. A dispatcher runs the full cross-product in parallel and writes
 harmonized matrices plus, optionally, quality metrics. Everything runs from one Docker image.
 
-> **Status: v0.1.1, feature-complete and untagged.** Every subcommand works and the
+> **Status: v0.1.2, feature-complete and untagged.** Every subcommand works and the
 > example dataset ships with the repository, so the quickstart below runs on a fresh clone
 > with no R, no Octave and no S3 access. The published image has not been built yet — see
 > [`docker/BUILD_AND_PUSH.md`](docker/BUILD_AND_PUSH.md).

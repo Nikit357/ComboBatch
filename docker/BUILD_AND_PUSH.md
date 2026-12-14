@@ -155,6 +155,28 @@ Use a date tag for routine rebuilds and a version tag for anything a manuscript 
 finished run will need to reproduce. `:latest` moves; a dated tag does not, and the pod
 manifest can be pointed at it when a result must stay reproducible.
 
+### Thin patch images (code-only releases)
+
+A full rebuild re-resolves every pip and R package, and a newer numpy, scikit-learn or R
+package could move harmonized values. A release that changes only ComboBatch's own code
+is therefore built **on top of** the previous image, with `--no-deps`, so every other
+library keeps its exact bytes:
+
+| Tag | Built from | Contents |
+|---|---|---|
+| `20260830` | `docker/Dockerfile` | 0.1.0, the full image |
+| `20261213` | `docker/Dockerfile.patch_20261213` | `20260830` + ComboBatch 0.1.1 + pyarrow 18.1.0 |
+| `20261214` | `docker/Dockerfile.patch_20261214` | `20261213` + ComboBatch 0.1.2 (R matrix conversion, exit code 75, no-op jobs fail, parallel FSQN and metric groups A / B / D) |
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261214 \
+    -t ghcr.io/nikit357/combobatch:20261214 --push .
+docker manifest inspect ghcr.io/nikit357/combobatch:20261214 >/dev/null && echo public
+```
+
+Afterwards diff `pip freeze` and R `installed.packages()[, c("Package", "Version")]`
+against the base image: only `combobatch` may differ.
+
 ---
 
 ## Step 3 — Build and verify locally

@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 from combobatch.methods import METHOD_REGISTRY, resolve_reference_batch
+from combobatch.methods.base import MethodNoOpError
 from tests.conftest import make_expression
 
 ALL_KEYS = sorted(METHOD_REGISTRY)
@@ -30,7 +31,30 @@ def run_method(key: str, exp, ann, **params):
     if spec.uses_reference_batch:
         call["target_group"] = resolve_reference_batch(ann, "batch")
     call.update(params)
-    return spec.fn(exp, ann, **call)
+    try:
+        return spec.fn(exp, ann, **call)
+    except MethodNoOpError as exc:
+        # Since 0.1.2 a method that cannot correct the data raises instead of returning
+        # its input (plan 261214 Q4): on this toy data 04_sva finds no surrogate variable
+        # and 09_ruv no control gene. The output contract does not apply to such a call;
+        # TestNoOpMethods below pins that these two raise.
+        pytest.skip(f"{key} could not correct the toy data: {exc}")
+
+
+class TestNoOpMethods:
+    """A method that would return its input raises MethodNoOpError (plan 261214 Q4)."""
+
+    @pytest.mark.parametrize(
+        "key, reason",
+        [("04_sva", "num.sv found 0"), ("09_ruv", "fewer than 3 control genes")],
+    )
+    def test_raises_on_data_it_cannot_correct(self, key, reason, synthetic):
+        spec = METHOD_REGISTRY[key]
+        if spec.missing_backends():
+            pytest.skip(f"{key} needs {', '.join(spec.missing_backends())}")
+        exp, ann = synthetic
+        with pytest.raises(MethodNoOpError, match=reason):
+            spec.fn(exp, ann, batch_col="batch", bio_col="bio")
 
 
 class TestOutputContract:

@@ -48,6 +48,25 @@ def pin_threads(n_threads: int = 1) -> dict[str, str]:
     return applied
 
 
+def worker_threads() -> int:
+    """
+    Return the parallelism this worker may use, as the dispatcher granted it.
+
+    The dispatcher sets ``OMP_NUM_THREADS`` in each worker's environment (``--threads``);
+    the process-parallel paths (FSQN batch groups, metric groups A, B, D) read the same
+    value, so a job never uses more cores than it was given. One means serial,
+    in-process code.
+
+    Returns
+    -------
+    An integer of at least 1.
+    """
+    try:
+        return max(1, int(os.environ.get("OMP_NUM_THREADS", "1")))
+    except ValueError:
+        return 1
+
+
 def utc_timestamp() -> str:
     """Return the current UTC time as ``HH:MM:SS``, for progress lines."""
     return datetime.now(timezone.utc).strftime("%H:%M:%S")

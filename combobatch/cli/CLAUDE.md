@@ -12,7 +12,10 @@
   break, and `multiprocessing` fork breaks R. Do not "simplify" it.
 - **`--dry-run` must resolve everything and run nothing**: full job matrix, output keys,
   totals.
-- **Exit codes are a contract**: `0` success or cached, `1` failure, `2` insufficient memory,
-  `3` a required input is missing. The dispatcher distinguishes them; keep them stable.
+- **Exit codes are a contract**: `0` success or cached, `1` failure, `3` a required input is
+  missing, `75` insufficient memory (was `2` until 0.1.2). Never use `2`: R's fatal error
+  (protect-stack overflow and the like) and argparse usage errors exit 2, and the
+  dispatcher reported them as "want of memory" (plan 261214). The dispatcher
+  distinguishes them; keep them stable.
 - **A SIGTERM handler flushes the failed-jobs log** before exiting — Karpenter gives a
   two-minute warning and an unflushed log loses the run's resume state.
