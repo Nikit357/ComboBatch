@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The laptop suite: no network, no R, no Octave. Everything that can be checked without
+  # an hour-long image build is checked here, in about a minute.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # 3.11 exactly: pandas<2.0 is a hard reComBat requirement and ships a py3.11
+          # wheel only, and the vendored Shambhala requires >=3.11.
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Format
+        run: black --check .
+
+      - name: Unit tests
+        # `pythonpath = ["."]` in pyproject.toml makes tests.conftest importable, so bare
+        # `pytest` works too; `python -m` is kept for explicitness about which interpreter.
+        run: python -m pytest tests/unit -q
+
+      - name: Docs match the registries
+        # The check that stops the documentation drifting from the code. It regenerates
+        # METHODS.md, HYPERPARAMETERS.md and METRICS.md and diffs them against the
+        # committed copies.
+        run: python scripts/generate_docs.py --check
+
+      - name: Selftest
+        # Exits 0 when every method and imputer either ran or skipped for a named reason.
+        # Here that is mostly skips; the image build below is where it means something.
+        run: combobatch selftest
+
+      - name: End-to-end against the example dataset
+        run: python -m pytest tests/e2e -q
+
+  # The image is expensive to build (~30 R packages from source) and is not needed to
+  # validate a pull request, so it is built only for a version tag.
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile
+          # amd64 only: the pinned R build is published for amd64, and the target nodes
+          # are c6a. A multi-arch manifest would double a very long build for nothing.
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/nikit357/combobatch:latest
+            ghcr.io/nikit357/combobatch:${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Acceptance gate
+        # Inside the image every backend must be present: --with-r and --with-octave turn
+        # a missing one from a skip into a failure, and the integration file asserts that
+        # no method skips at all.
+        run: |
+          docker run --rm ghcr.io/nikit357/combobatch:${{ github.ref_name }} \
+              combobatch selftest --with-r --with-octave
+          docker run --rm ghcr.io/nikit357/combobatch:${{ github.ref_name }} \
+              pytest tests/integration/test_methods_all_backends.py -q
+
+      # A newly created GHCR package is private by default and the pod then fails to pull
+      # with a 403 that reads like a missing image. This cannot be flipped from here.
+      - name: Remind about package visibility
+        run: |
+          echo "::notice::If this is the first push, set the GHCR package to public:"
+          echo "::notice::https://github.com/users/nikit357/packages/container/combobatch/settings"
