@@ -15,6 +15,6 @@ FROM ghcr.io/nikit357/combobatch:20261214
 
 COPY pyproject.toml README.md CHANGELOG.md /app/
 COPY combobatch /app/combobatch
-RUN pip install --no-cache-dir --no-deps /app \
+RUN pip install --no-cache-dir --no-deps --no-build-isolation /app \
     && combobatch --version \
     && python -c "import psutil; print('psutil', psutil.__version__)"
