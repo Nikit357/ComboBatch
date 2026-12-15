@@ -11,6 +11,8 @@ disagree about what a configuration means.
 from __future__ import annotations
 
 import argparse
+import faulthandler
+import signal
 import sys
 from typing import Any
 
@@ -386,6 +388,13 @@ def main(argv: list[str] | None = None) -> int:
     add_arguments(parser)
     args = parser.parse_args(argv)
 
+    # `kill -USR1 <pid>` prints every thread's Python stack into the job log: the 0.1.2
+    # hang after a D1 timeout could not be diagnosed without one.
+    if hasattr(signal, "SIGUSR1"):
+        try:
+            faulthandler.register(signal.SIGUSR1, all_threads=True)
+        except (AttributeError, ValueError, OSError):
+            pass  # stderr without a file descriptor (captured in tests)
     pin_threads(args.threads)
     setup_logging(args.log_level)
     log = get_logger()

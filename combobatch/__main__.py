@@ -5,7 +5,7 @@ script is not guaranteed to be on ``PATH`` inside a pod or a virtualenv invoked 
 absolute path, while ``sys.executable -m`` always is.
 """
 
-from combobatch.cli.main import main
+from combobatch.cli.main import entry
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    entry()

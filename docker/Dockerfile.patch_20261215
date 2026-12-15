@@ -1,0 +1,20 @@
+# Image 20261215 = image 20261214 + ComboBatch 0.1.3, nothing else.
+#
+# 0.1.3 (plan h230 261215): a finished job always exits. ordered_map kills its loky
+# workers by PID at a deadline, `combobatch run` ends with a hard exit after its outputs
+# are written, the dispatcher reaps a worker that reported its result but did not exit
+# and kills whole process trees on a timeout, `kill -USR1` dumps a worker's stacks.
+# Values are bit-identical to 0.1.2.
+#
+# Built on top of the previous image on purpose, like Dockerfile.patch_20261214: every
+# other library keeps its exact bytes. psutil 7.2.2 is already in the image.
+#
+#   docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261215 \
+#       -t ghcr.io/nikit357/combobatch:20261215 --push .
+FROM ghcr.io/nikit357/combobatch:20261214
+
+COPY pyproject.toml README.md CHANGELOG.md /app/
+COPY combobatch /app/combobatch
+RUN pip install --no-cache-dir --no-deps /app \
+    && combobatch --version \
+    && python -c "import psutil; print('psutil', psutil.__version__)"

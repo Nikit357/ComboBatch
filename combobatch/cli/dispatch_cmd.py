@@ -13,6 +13,7 @@ error rather than a silently dropped job.
 from __future__ import annotations
 
 import argparse
+import re
 import signal
 import subprocess
 import sys
@@ -365,11 +366,62 @@ def _params_flag(target: str, params: dict[str, Any]) -> str:
     return f"{target}:{body}"
 
 
-def _stream_output(pipe: Any, prefix: str) -> None:
-    """Forward a worker's interleaved stdout/stderr to this process's stderr."""
+REAP_GRACE_S = 120  # a worker that logged its result but has not exited by then
+REAP_POLL_S = 5
+_RESULT_LINE = re.compile(r"\] (\S+) -> (ok|cached|skipped|failed\S*)\s*$")
+
+
+def _stream_output(pipe: Any, prefix: str, seen: dict | None = None) -> None:
+    """
+    Forward a worker's interleaved stdout/stderr to this process's stderr.
+
+    When ``seen`` is given, the time of the worker's last ``<key> -> <status>`` line
+    for this job (``prefix``, or ``prefix__post…``) is stored in ``seen["at"]``.
+    """
     for line in iter(pipe.readline, ""):
         print(f"[{prefix}] {line.rstrip()}", file=sys.stderr, flush=True)
+        if seen is not None:
+            match = _RESULT_LINE.search(line)
+            if match and (
+                match.group(1) == prefix or match.group(1).startswith(prefix + "__")
+            ):
+                seen["at"] = time.monotonic()
     pipe.close()
+
+
+def _wait_or_reap(
+    process: subprocess.Popen, seen: dict, out_json: str, timeout_s: float
+) -> str:
+    """
+    Wait for a worker; return ``"exited"``, ``"reaped"`` or ``"timeout"``.
+
+    A worker that logged its result and wrote ``out_json`` but is still alive
+    ``REAP_GRACE_S`` later is killed with its whole process tree ("reaped"): its output
+    is complete (ComboBatch 0.1.2 hung there after a D1 timeout). Without ``out_json``
+    it is left to the timeout. A timeout also kills the whole tree.
+    """
+    import os
+
+    from combobatch.procutil import kill_tree
+
+    started = time.monotonic()
+    while True:
+        try:
+            process.wait(timeout=REAP_POLL_S)
+            return "exited"
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.monotonic()
+        if (
+            "at" in seen
+            and now - seen["at"] > REAP_GRACE_S
+            and os.path.exists(out_json)
+        ):
+            kill_tree(process.pid)
+            return "reaped"
+        if now - started > timeout_s:
+            kill_tree(process.pid)
+            return "timeout"
 
 
 def run_dispatcher(
@@ -462,19 +514,26 @@ def run_dispatcher(
             text=True,
             env=worker_env,
         )
+        seen: dict[str, float] = {}
         reader = threading.Thread(
-            target=_stream_output, args=(process.stdout, key), daemon=True
+            target=_stream_output, args=(process.stdout, key, seen), daemon=True
         )
         reader.start()
-        try:
-            process.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            reader.join(timeout=5)
+        outcome = _wait_or_reap(process, seen, out_json, timeout_s)
+        reader.join(timeout=5)
+        if outcome == "timeout":
             elapsed = time.time() - started
             log.error("TIMEOUT %s after %.0fs", key, elapsed)
             return JobResult(key, EXIT_TIMEOUT, elapsed, [])
-        reader.join(timeout=5)
+        if outcome == "reaped":
+            elapsed = time.time() - started
+            log.warning(
+                "REAPED %s: reported its result but did not exit within %ds",
+                key,
+                REAP_GRACE_S,
+            )
+            backend, name = storage.resolve(out_json)
+            return JobResult(key, 0, elapsed, dataio.read_json(backend, name))
 
         elapsed = time.time() - started
         rows: list[dict[str, Any]] = []

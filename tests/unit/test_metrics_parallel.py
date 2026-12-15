@@ -106,6 +106,15 @@ def _sleep_then(seconds: float, value: int) -> int:
     return value
 
 
+def _record_pid_then_sleep(folder: str, value: int) -> int:
+    import os
+
+    with open(os.path.join(folder, f"{os.getpid()}.pid"), "w") as handle:
+        handle.write(str(os.getpid()))
+    time.sleep(60)
+    return value
+
+
 class TestOrderedMap:
     def test_order_is_kept(self):
         tasks = [(0.2 if i == 0 else 0.0, i) for i in range(6)]
@@ -116,6 +125,21 @@ class TestOrderedMap:
         with pytest.raises(DeadlineExceeded):
             ordered_map(_sleep_then, [(30.0, 1), (30.0, 2)], 2, deadline=started + 2.0)
         assert time.monotonic() - started < 20
+
+    def test_deadline_kills_every_pool_worker(self, tmp_path):
+        import psutil
+
+        started = time.monotonic()
+        tasks = [(str(tmp_path), i) for i in range(4)]
+        with pytest.raises(DeadlineExceeded):
+            ordered_map(_record_pid_then_sleep, tasks, 4, deadline=started + 3.0)
+        pids = [int(path.read_text()) for path in tmp_path.glob("*.pid")]
+        assert pids
+        time.sleep(0.5)
+        for pid in pids:
+            assert not psutil.pid_exists(pid) or (
+                psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+            )
 
     def test_serial_deadline(self):
         with pytest.raises(DeadlineExceeded):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "combobatch"
-version = "0.1.2"
+version = "0.1.3"
 description = "Benchmark imputation x harmonization combinations for bulk transcriptomics, with batch-effect quality metrics."
 readme = "README.md"
 license = { text = "MIT" }
@@ -73,7 +73,7 @@ dev = [
 all = ["combobatch[r,methods,shambhala,panels]"]
 
 [project.scripts]
-combobatch = "combobatch.cli.main:main"
+combobatch = "combobatch.cli.main:entry"
 
 [project.urls]
 Homepage = "https://github.com/Nikit357/ComboBatch"

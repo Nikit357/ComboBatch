@@ -355,3 +355,53 @@ class TestEndToEnd:
 
         rows = json.loads((tmp_path / "out" / "dispatch_rows_t.json").read_text())
         assert [row["status"] for row in rows] == ["cached"]
+
+
+class TestReaper:
+    """A worker that wrote its result but does not exit is reaped (plan h230 261215)."""
+
+    @staticmethod
+    def _worker(tmp_path, write_json: bool):
+        import subprocess
+        import sys
+        import threading
+
+        out_json = tmp_path / "k.json"
+        script = (
+            "import json, sys, time\n"
+            + (
+                f"json.dump([{{'status': 'ok'}}], open({str(out_json)!r}, 'w'))\n"
+                if write_json
+                else ""
+            )
+            + "print('[12:00:00][INFO] knn__01_raw -> ok', flush=True)\n"
+            "time.sleep(600)\n"
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-c", script], stdout=subprocess.PIPE, text=True
+        )
+        seen: dict = {}
+        threading.Thread(
+            target=dispatch_cmd._stream_output,
+            args=(process.stdout, "knn__01_raw", seen),
+            daemon=True,
+        ).start()
+        return process, seen, str(out_json)
+
+    def test_a_finished_hung_worker_is_reaped(self, tmp_path, monkeypatch):
+        import time
+
+        monkeypatch.setattr(dispatch_cmd, "REAP_GRACE_S", 1)
+        monkeypatch.setattr(dispatch_cmd, "REAP_POLL_S", 0.5)
+        process, seen, out_json = self._worker(tmp_path, write_json=True)
+        started = time.monotonic()
+        assert dispatch_cmd._wait_or_reap(process, seen, out_json, 600) == "reaped"
+        assert time.monotonic() - started < 20
+        process.wait(timeout=10)
+
+    def test_without_its_output_it_waits_for_the_timeout(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(dispatch_cmd, "REAP_GRACE_S", 0)
+        monkeypatch.setattr(dispatch_cmd, "REAP_POLL_S", 0.5)
+        process, seen, out_json = self._worker(tmp_path, write_json=False)
+        assert dispatch_cmd._wait_or_reap(process, seen, out_json, 3) == "timeout"
+        process.wait(timeout=10)

@@ -279,5 +279,24 @@ def main(argv: list[str] | None = None) -> int:
     return _list_command(args)
 
 
+def entry() -> None:
+    """
+    Console-script and ``python -m combobatch`` entry point.
+
+    ``combobatch run`` (one job; the workers of ``dispatch`` and of external
+    schedulers) ends with ``os._exit`` after its outputs are written and its logs
+    flushed: leftover helper processes or non-daemon threads must never keep a finished
+    job alive (0.1.2 hung there after a D1 timeout). Every other subcommand exits
+    normally.
+    """
+    argv = sys.argv[1:]
+    code = main(argv)
+    if argv[:1] == ["run"]:
+        from combobatch.procutil import hard_exit
+
+        hard_exit(code)
+    raise SystemExit(code)
+
+
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    entry()

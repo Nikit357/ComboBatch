@@ -23,11 +23,13 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from combobatch.procutil import kill_pids
+
 _SHARED: dict[str, np.ndarray] = {}
 
 
 class DeadlineExceeded(Exception):
-    """The chunks did not all finish before the deadline; their workers were stopped."""
+    """The chunks did not all finish before the deadline; their workers were killed."""
 
 
 def shared(name: str) -> np.ndarray:
@@ -109,6 +111,7 @@ def ordered_map(
             reuse=False,
         )
         futures = [executor.submit(fn, *task) for task in tasks]
+        worker_pids = _pool_pids(executor)
         try:
             results = []
             for future in futures:
@@ -120,11 +123,20 @@ def ordered_map(
         except FutureTimeout:
             for future in futures:
                 future.cancel()
-            executor.shutdown(wait=False, kill_workers=True)
+            # loky's kill_workers left the D1 pool alive after a timeout on a
+            # 20,000-sample run (plan h230 261215): kill the workers by PID first. The
+            # pool is read again because loky can replace a worker during the run.
+            kill_pids(worker_pids | _pool_pids(executor))
             raise DeadlineExceeded() from None
         finally:
             # The workers map files in tmp_dir; they must be gone before it is removed.
             executor.shutdown(wait=True, kill_workers=True)
+            kill_pids(worker_pids | _pool_pids(executor))
+
+
+def _pool_pids(executor: Any) -> set[int]:
+    """PIDs of a loky executor's worker processes (its private ``_processes`` dict)."""
+    return set(getattr(executor, "_processes", None) or {})
 
 
 def chunks(n_items: int, n_jobs: int, per_job: int = 4) -> list[tuple[int, int]]:

@@ -167,11 +167,12 @@ library keeps its exact bytes:
 | `20260830` | `docker/Dockerfile` | 0.1.0, the full image |
 | `20261213` | `docker/Dockerfile.patch_20261213` | `20260830` + ComboBatch 0.1.1 + pyarrow 18.1.0 |
 | `20261214` | `docker/Dockerfile.patch_20261214` | `20261213` + ComboBatch 0.1.2 (R matrix conversion, exit code 75, no-op jobs fail, parallel FSQN and metric groups A / B / D) |
+| `20261215` | `docker/Dockerfile.patch_20261215` | `20261214` + ComboBatch 0.1.3 (finished jobs always exit: pool killed by PID, hard exit of `run`, dispatcher reaper, `kill -USR1` stacks) |
 
 ```bash
-docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261214 \
-    -t ghcr.io/nikit357/combobatch:20261214 --push .
-docker manifest inspect ghcr.io/nikit357/combobatch:20261214 >/dev/null && echo public
+docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261215 \
+    -t ghcr.io/nikit357/combobatch:20261215 --push .
+docker manifest inspect ghcr.io/nikit357/combobatch:20261215 >/dev/null && echo public
 ```
 
 Afterwards diff `pip freeze` and R `installed.packages()[, c("Package", "Version")]`

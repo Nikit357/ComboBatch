@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.3 — 2026-12-15
+
+A finished job always exits (expression 2_3_0 harmonization, plan h230 261215).
+Harmonized matrices and metric values are bit-identical to 0.1.2: only process
+management changes.
+
+- **Hung workers after a D1 timeout.** On a 20,000-sample run, 3 of 5 jobs whose D1
+  `COHORT_LABEL` column ran out of its 1-h budget wrote their sidecar, logged `-> ok`,
+  and never exited: the D1 loky pool survived `shutdown(kill_workers=True)` (8 idle
+  workers with exactly 1 h of CPU each), and the dispatcher waited for the 7-day
+  timeout. The cause could not be reproduced on small inputs; three guards now cover it:
+  - `metrics.parallel.ordered_map` kills its pool's workers by PID at the deadline and
+    after every shutdown (`procutil.kill_pids`).
+  - `combobatch run` ends with `procutil.hard_exit` (flush logs, kill descendants,
+    `os._exit`) through the new entry point `cli.main.entry`, used by the console
+    script and `python -m combobatch`; `cli.main.main` is unchanged.
+  - `combobatch dispatch` reaps a worker that logged its result and wrote its out-json
+    but is still alive 120 s later (`REAPED` warning, the job counts by its rows), and a
+    timeout now kills the whole process tree, not only the worker.
+- **`kill -USR1 <pid>`** on a `combobatch run` worker prints every thread's Python stack
+  into its log (`faulthandler`).
+
 ## 0.1.2 — 2026-12-14
 
 Fixes from the 55,324-sample run (expression 2_3_0 harmonization, plan 261214).
