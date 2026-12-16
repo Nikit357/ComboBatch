@@ -172,6 +172,23 @@ def r_gc() -> None:
         pass
 
 
+def raise_if_out_of_memory(exc: Exception, what: str) -> None:
+    """
+    Re-raise an R allocation failure as ``MemoryError``.
+
+    R reports a failed allocation as an ordinary error ("cannot allocate vector of
+    size ..."). Labelled ``MethodNoOpError`` it would never be retried, although a
+    larger memory budget fixes it (plan h230 261216). Other errors return untouched.
+
+    Raises
+    ------
+    MemoryError
+        When the R error text says an allocation failed.
+    """
+    if "cannot allocate" in str(exc):
+        raise MemoryError(f"{what}: {exc}") from exc
+
+
 def r_literal(value: Any) -> str:
     """
     Render one Python scalar as R source text.

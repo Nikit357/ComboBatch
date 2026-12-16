@@ -1,0 +1,19 @@
+# Image 20261216 = image 20261215 + ComboBatch 0.1.4, nothing else.
+#
+# 0.1.4 (plan h230 261216): 04_sva's lean engine (default) runs sva's num.sv + irwsva
+# without any samples x samples matrix (legacy needed ~330 GB at 55,324 samples and
+# OOM-killed the pod; lean peaked at 58 GB), R's RNG is seeded before num.sv (seed 42),
+# an R "cannot allocate" error is a MemoryError, and the raw input is released after
+# prepare(). Every other method is bit-identical to 0.1.3.
+#
+# Built on top of the previous image on purpose, like Dockerfile.patch_20261215: every
+# other library keeps its exact bytes.
+#
+#   docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261216 \
+#       -t ghcr.io/nikit357/combobatch:20261216 --push .
+FROM ghcr.io/nikit357/combobatch:20261215
+
+COPY pyproject.toml README.md CHANGELOG.md /app/
+COPY combobatch /app/combobatch
+RUN pip install --no-cache-dir --no-deps --no-build-isolation /app \
+    && combobatch --version

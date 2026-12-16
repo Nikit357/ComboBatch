@@ -24,7 +24,7 @@
 | `26_xpn` | high | pure Python | no | yes | `target_group`, `n_quantiles` |
 | `30_recombat` | medium | py: reComBat | no | no | — |
 | `03_limma` | low | R: limma | no | no | — |
-| `04_sva` | low | R: sva, limma | no | no | — |
+| `04_sva` | low | R: sva, limma | no | no | `engine`, `seed` |
 | `05_combat` | medium | R: sva | no | no | — |
 | `06_combat_seq` | medium | R: sva | no | no | — |
 | `09_ruv` | medium | R: RUVSeq | no | no | `k`, `control_genes` |

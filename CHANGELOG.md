@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.4 — 2026-12-16
+
+`04_sva` without samples x samples matrices (expression 2_3_0 harmonization, plan h230
+261216). Every other method is bit-identical to 0.1.3.
+
+- **Lean SVA engine (new default, `engine: lean`).** `sva::num.sv` ("be") and
+  `sva::sva` (`irwsva.build`, `f.pvalue`) build about 13 dense n x n matrices; at 55,324
+  samples each is 24.5 GB, one job needed ~330 GB with rises of 120-170 GB within 10 s,
+  and the container OOM killed the whole pod three times. The lean engine computes the
+  same algorithm through the design matrix (hat matrix applied in blocks of 4,096
+  samples) and the genes x genes Gram matrix (singular values, top right vectors): same
+  quantities, same RNG draws, same `n.sv`; the corrected matrix matches legacy to
+  ~1e-10 relative. Measured at 55,324 x 17,269: peak 57.9 GB, 3 h 7 min.
+  `engine: legacy` keeps the published calls for comparisons.
+- **Seeded SVA (`seed`, default 42).** ComboBatch never seeded R, so `num.sv`'s 20
+  permutations, and with them `n.sv`, could change between runs.
+- **R out of memory is a memory failure.** "cannot allocate vector of size ..." in
+  `04_sva` raises `MemoryError` (`rinterop.raise_if_out_of_memory`), so a scheduler can
+  retry it with a larger budget, instead of `MethodNoOpError`.
+- **Raw input released after `prepare()`.** `run_one_combination` dropped its reference
+  only at the end of the job; with a cached imputation the raw matrix (7.7 GB in h230)
+  stayed in memory for nothing.
+- Defaults never enter the output key, so existing `04_sva` keys are unchanged.
+
 ## 0.1.3 — 2026-12-15
 
 A finished job always exits (expression 2_3_0 harmonization, plan h230 261215).

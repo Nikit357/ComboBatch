@@ -39,6 +39,7 @@ from combobatch.methods.rinterop import (
     r_arglist,
     r_gc,
     r_literal,
+    raise_if_out_of_memory,
     require_r_packages,
 )
 
@@ -55,6 +56,94 @@ def _importr(name: str):
     from rpy2.robjects.packages import importr
 
     return importr(name)
+
+
+# Lean SVA (plan h230 261216): sva 3.58's num.sv("be") + irwsva.build + f.pvalue with
+# every samples x samples matrix replaced by the same algebra through the design matrix
+# (H = A t(mod), A = mod (mod'mod)^-1) or the genes x genes Gram matrix. Legacy sva
+# builds several dense n x n matrices (24.5 GB each at 55,324 samples, ~330 GB per job)
+# and killed the h230 pod; this code peaked at 58 GB on the same size. Same quantities,
+# same RNG draws in the same order, same n.sv; the corrected matrix matches legacy to
+# rounding (pod check V13). Steps keep sva's own expressions where they are not n x n.
+_SVA_LEAN_R = r"""
+cb_hat_factor <- function(design) design %*% solve(t(design) %*% design)
+cb_resid <- function(x, design, A = cb_hat_factor(design), block = 4096L) {
+  xa <- x %*% A
+  out <- x
+  for (s in seq(1L, ncol(x), by = block)) {
+    j <- s:min(ncol(x), s + block - 1L)
+    out[, j] <- x[, j] - xa %*% t(design[j, , drop = FALSE])
+  }
+  out
+}
+cb_hat_diag <- function(A, design, block = 4096L) {
+  d <- numeric(nrow(design))
+  for (s in seq(1L, nrow(design), by = block)) {
+    i <- s:min(nrow(design), s + block - 1L)
+    hb <- A[i, , drop = FALSE] %*% t(design)
+    d[i] <- hb[cbind(seq_along(i), i)]
+  }
+  d
+}
+cb_sq_singular <- function(x) {
+  g <- if (ncol(x) <= nrow(x)) crossprod(x) else tcrossprod(x)
+  eigen(g, symmetric = TRUE, only.values = TRUE)$values
+}
+cb_num_sv <- function(dat, mod, B = 20, sv.sig = 0.10) {
+  n <- ncol(dat); m <- nrow(dat)
+  A <- cb_hat_factor(mod)
+  res <- cb_resid(dat, mod, A)
+  ndf <- min(m, n) - ceiling(sum(cb_hat_diag(A, mod)))
+  d2 <- cb_sq_singular(res)
+  dstat <- d2[1:ndf] / sum(d2[1:ndf])
+  dstat0 <- matrix(0, nrow = B, ncol = ndf)
+  # sva permutes each gene's residuals with t(apply(res, 1, sample)); a gene stored as
+  # a column is contiguous, and the same vectors sampled in the same order give the
+  # same RNG draws.
+  rest <- t(res); rm(res)
+  res0t <- matrix(0, n, m)
+  for (i in 1:B) {
+    for (g in seq_len(m)) res0t[, g] <- sample(rest[, g], replace = FALSE)
+    res0 <- cb_resid(t(res0t), mod, A)
+    d20 <- cb_sq_singular(res0)
+    rm(res0)
+    dstat0[i, ] <- d20[1:ndf] / sum(d20[1:ndf])
+  }
+  psv <- rep(1, n)
+  for (i in 1:ndf) psv[i] <- mean(dstat0[, i] >= dstat[i])
+  for (i in 2:ndf) psv[i] <- max(psv[(i - 1)], psv[i])
+  as.numeric(sum(psv <= sv.sig))
+}
+cb_top_vectors <- function(x, k) {
+  if (ncol(x) <= nrow(x)) return(eigen(t(x) %*% x)$vectors[, 1:k, drop = FALSE])
+  e <- eigen(tcrossprod(x), symmetric = TRUE)
+  v <- crossprod(x, e$vectors[, 1:k, drop = FALSE])
+  sweep(v, 2, sqrt(e$values[1:k]), "/")
+}
+cb_f_pvalue <- function(dat, mod, mod0) {
+  n <- ncol(dat); df1 <- ncol(mod); df0 <- ncol(mod0)
+  r1 <- cb_resid(dat, mod); rss1 <- rowSums(r1 * r1); rm(r1)
+  r0 <- cb_resid(dat, mod0); rss0 <- rowSums(r0 * r0); rm(r0)
+  fstats <- ((rss0 - rss1) / (df1 - df0)) / (rss1 / (n - df1))
+  1 - pf(fstats, df1 = (df1 - df0), df2 = (n - df1))
+}
+cb_irwsva <- function(dat, mod, mod0, n.sv, B = 5) {
+  vectors <- cb_top_vectors(cb_resid(dat, mod), n.sv)
+  for (i in 1:B) {
+    ptmp <- cb_f_pvalue(dat, cbind(mod, vectors), cbind(mod0, vectors))
+    pprob.b <- (1 - sva:::edge.lfdr(ptmp))
+    ptmp <- cb_f_pvalue(dat, cbind(mod0, vectors), cbind(mod0))
+    pprob.gam <- (1 - sva:::edge.lfdr(ptmp))
+    pprob <- pprob.gam * (1 - pprob.b)
+    dats <- dat * pprob
+    dats <- dats - rowMeans(dats)
+    vectors <- cb_top_vectors(dats, n.sv)
+  }
+  vectors
+}
+"""
+
+SVA_ENGINES = ("lean", "legacy")
 
 
 # ── In-memory methods ─────────────────────────────────────────────────────────────
@@ -83,10 +172,38 @@ def normalize_limma(
 
 
 def normalize_sva(
-    exp_df: pd.DataFrame, ann_df: pd.DataFrame, *, bio_col: str, **kw
+    exp_df: pd.DataFrame,
+    ann_df: pd.DataFrame,
+    *,
+    bio_col: str,
+    engine: str = "lean",
+    seed: int | None = 42,
+    **kw,
 ) -> pd.DataFrame:
     """
     Surrogate Variable Analysis (Leek & Storey 2012), with biology protected in the model.
+
+    ``num.sv`` (method "be", 20 permutations) counts the surrogate variables,
+    ``irwsva.build`` estimates them, and ``limma::removeBatchEffect`` regresses them
+    out. The ``lean`` engine (default since 0.1.4) runs the same algorithm without any
+    samples x samples matrix: the hat matrix H = mod (mod'mod)^-1 mod' is applied
+    through the design matrix in blocks of 4,096 samples, singular values come from
+    the genes x genes Gram matrix, and the top right singular vectors from its
+    eigenvectors when there are more samples than genes. The ``legacy`` engine calls
+    ``sva::num.sv`` / ``sva::sva``; it needs ~13 dense n x n matrices (about 330 GB at
+    55,324 samples).
+
+    Parameters
+    ----------
+    exp_df, ann_df
+        Expression (samples x genes) and annotation.
+    bio_col
+        Biology column protected in the model.
+    engine
+        ``"lean"`` or ``"legacy"``.
+    seed
+        Seeds R's RNG before ``num.sv``'s permutations, so ``n.sv`` and the matrix are
+        reproducible (Daniil, plan 261216 Q1); ``None`` keeps R's current state.
 
     Returns
     -------
@@ -95,10 +212,14 @@ def normalize_sva(
     Raises
     ------
     MethodNoOpError
-        When ``num.sv`` finds no surrogate variable, or ``sva()`` /
+        When ``num.sv`` finds no surrogate variable, or ``num.sv`` / ``sva()`` /
         ``removeBatchEffect()`` fail in R: the job fails instead of writing its input
         back as a corrected matrix (Daniil, plan 261214 Q4).
+    MemoryError
+        When R cannot allocate memory, so the scheduler can retry with a larger budget.
     """
+    if engine not in SVA_ENGINES:
+        raise ValueError(f"04_sva: engine must be one of {SVA_ENGINES}, got {engine!r}")
     require_r_packages("04_sva", ("sva", "limma"))
     from rpy2.rinterface_lib.embedded import RRuntimeError
 
@@ -114,16 +235,29 @@ def normalize_sva(
     exp_in, _ = drop_na_genes(exp_df)
     r_mat = matrix_to_r(exp_in.T.to_numpy(), exp_in.columns, exp_in.index)
 
-    n_sv = sva.num_sv(r_mat, mod)
+    if seed is not None:
+        ro.r["set.seed"](int(seed))
+    try:
+        if engine == "lean":
+            ro.r(_SVA_LEAN_R)
+            n_sv = ro.r["cb_num_sv"](r_mat, mod)
+        else:
+            n_sv = sva.num_sv(r_mat, mod)
+    except RRuntimeError as exc:
+        raise_if_out_of_memory(exc, "04_sva: num.sv")
+        raise MethodNoOpError(f"04_sva: num.sv failed: {exc}") from exc
     if int(n_sv[0]) == 0:
         raise MethodNoOpError("04_sva: num.sv found 0 surrogate variables")
 
     try:
-        sv_obj = sva.sva(r_mat, mod, mod0, n_sv=n_sv)
+        if engine == "lean":
+            surrogates = as_numpy(ro.r["cb_irwsva"](r_mat, mod, mod0, n_sv))
+        else:
+            surrogates = as_numpy(sva.sva(r_mat, mod, mod0, n_sv=n_sv).rx2("sv"))
     except RRuntimeError as exc:
+        raise_if_out_of_memory(exc, "04_sva: sva")
         raise MethodNoOpError(f"04_sva: sva() failed: {exc}") from exc
 
-    surrogates = as_numpy(sv_obj.rx2("sv"))
     if surrogates.ndim == 1:
         surrogates = surrogates.reshape(-1, 1)
     elif surrogates.shape[0] != len(exp_in) and surrogates.shape[1] == len(exp_in):
@@ -135,6 +269,7 @@ def normalize_sva(
             covariates=matrix_to_r(surrogates, exp_in.index, None),
         )
     except RRuntimeError as exc:
+        raise_if_out_of_memory(exc, "04_sva: removeBatchEffect")
         raise MethodNoOpError(f"04_sva: removeBatchEffect() failed: {exc}") from exc
 
     out = pd.DataFrame(as_numpy(result).T, index=exp_in.index, columns=exp_in.columns)

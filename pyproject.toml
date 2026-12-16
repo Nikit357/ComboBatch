@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "combobatch"
-version = "0.1.3"
+version = "0.1.4"
 description = "Benchmark imputation x harmonization combinations for bulk transcriptomics, with batch-effect quality metrics."
 readme = "README.md"
 license = { text = "MIT" }

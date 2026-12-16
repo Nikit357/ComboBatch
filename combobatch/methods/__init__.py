@@ -206,6 +206,24 @@ METHOD_REGISTRY: dict[str, MethodSpec] = {
         requires_r=True,
         r_packages=("sva", "limma"),
         uses_bio_col=True,
+        hyperparams={
+            "engine": HyperParam(
+                "engine",
+                str,
+                "lean",
+                "lean = sva's num.sv + irwsva without any samples x samples matrix "
+                "(same result to rounding, about 6x less memory at 55,000 samples); "
+                "legacy = sva::num.sv + sva::sva as published.",
+                choices=_r.SVA_ENGINES,
+            ),
+            "seed": HyperParam(
+                "seed",
+                int,
+                42,
+                "Seed of R's RNG set before num.sv's 20 permutations, so the number of "
+                "surrogate variables is reproducible.",
+            ),
+        },
     ),
     "05_combat": _spec(
         "05_combat",

@@ -37,6 +37,14 @@ a method means adding one `MethodSpec` to `METHOD_REGISTRY` — nothing else, an
 - **Availability is declared, not discovered.** `requires_r`, `r_packages`,
   `requires_octave` and `rnaseq_only` let the dispatcher preflight once at startup instead
   of failing hundreds of jobs in.
+- **No samples x samples matrix in an R method.** At 55,324 samples one n x n double
+  matrix is 24.5 GB and R allocates it in one step; `sva::num.sv` / `sva::sva` hold
+  about 13 of them and OOM-killed the h230 pod (plan h230 261216). `04_sva`'s default
+  `engine: lean` (`_SVA_LEAN_R`) applies the hat matrix through the design matrix in
+  sample blocks and takes singular values / vectors from the genes x genes Gram
+  matrix. Report R's "cannot allocate" through `raise_if_out_of_memory` (a
+  `MemoryError` is retried; a `MethodNoOpError` is not). Seed R before any
+  `sample()` (`04_sva` `seed`).
 
 ## Adding a method
 

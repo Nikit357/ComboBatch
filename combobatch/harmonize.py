@@ -301,6 +301,11 @@ def run_one_combination(
         ]
 
     prepared = prepare(cfg, imp_sel, exp_df, ann_df, backend=backend)
+    # The raw input (55,324 x 34,753 float32 = 7.7 GB in h230) is not read after
+    # prepare(); drop this frame's reference so a cached imputation does not keep it
+    # alive for the whole job (plan h230 261216). A caller's own reference stays.
+    del exp_df
+    gc.collect()
 
     params = method_spec.defaults() | dict(method_sel.params)
     method_spec.validate_params(method_sel.params)
