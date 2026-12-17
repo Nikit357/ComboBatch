@@ -35,9 +35,9 @@ def run_method(key: str, exp, ann, **params):
         return spec.fn(exp, ann, **call)
     except MethodNoOpError as exc:
         # Since 0.1.2 a method that cannot correct the data raises instead of returning
-        # its input (plan 261214 Q4): on this toy data 04_sva finds no surrogate variable
-        # and 09_ruv no control gene. The output contract does not apply to such a call;
-        # TestNoOpMethods below pins that these two raise.
+        # its input (plan 261214 Q4): on this toy data 04_sva / 40_sva_lean find no
+        # surrogate variable and 09_ruv no control gene. The output contract does not
+        # apply to such a call; TestNoOpMethods below pins that these raise.
         pytest.skip(f"{key} could not correct the toy data: {exc}")
 
 
@@ -46,7 +46,11 @@ class TestNoOpMethods:
 
     @pytest.mark.parametrize(
         "key, reason",
-        [("04_sva", "num.sv found 0"), ("09_ruv", "fewer than 3 control genes")],
+        [
+            ("04_sva", "num.sv found 0"),
+            ("40_sva_lean", "num.sv found 0"),
+            ("09_ruv", "fewer than 3 control genes"),
+        ],
     )
     def test_raises_on_data_it_cannot_correct(self, key, reason, synthetic):
         spec = METHOD_REGISTRY[key]

@@ -5,7 +5,8 @@ hand* in two dispatcher scripts, so adding a method meant editing three files an
 forgetting one meant that dispatcher silently skipped it. Here every CLI choice list,
 validation check, preflight probe and generated doc reads this one dict.
 
-**34 methods are registered here**, including ``20_shambhala``, which is backed by the
+**35 methods are registered here**: 34 of the published benchmark plus ``40_sva_lean``
+(0.1.5, SVA for large matrices). They include ``20_shambhala``, which is backed by the
 vendored pure-Python + Octave implementation in :mod:`combobatch.methods.shambhala_method`
 rather than by the donor's ``Shambhala2`` R package.
 
@@ -31,7 +32,7 @@ from combobatch.methods.python_methods import DEFAULT_CONTROL_GENES
 
 # Method keys deliberately absent from the registry, with the reason. Surfaced by
 # `combobatch list-methods --show-excluded` and asserted by the test suite, so the gap
-# between "39 in the article" and "34 here" is always explicable.
+# between "39 in the article" and "34 of them here" is always explicable.
 EXCLUDED_METHODS: dict[str, str] = {
     "24_peer_k10": "PEER is unavailable for R 4.5 (not on CRAN, Bioconductor or GitHub)",
     "32_deepmnn": "scRNA-seq only; needs AnnData + HVG + PCA, not applicable to bulk",
@@ -206,22 +207,41 @@ METHOD_REGISTRY: dict[str, MethodSpec] = {
         requires_r=True,
         r_packages=("sva", "limma"),
         uses_bio_col=True,
+    ),
+    "40_sva_lean": _spec(
+        "40_sva_lean",
+        _r.normalize_sva_lean,
+        "low",
+        citation="Leek & Storey 2012, Bioinformatics (SVA); lean algebra for large "
+        "matrices (ComboBatch 0.1.5).",
+        notes="Same algorithm as `04_sva` (num.sv + IRW + removeBatchEffect) without any "
+        "samples x samples matrix: 57.9 GB instead of ~330 GB at 55,324 samples; equal to "
+        "`04_sva` after `set.seed` to rounding where SVA is well defined. Genes constant "
+        "over all samples are left out of the fit and returned unchanged (`04_sva` "
+        "stops on them: F = 0/0). When every gene tracks biology (usual above a few "
+        "thousand samples) all IRW weights are 0; `04_sva` then regresses out an "
+        "arbitrary basis of a zero matrix, `40_sva_lean` the residual principal "
+        "components (`on_degenerate: residual`, logged) or fails (`fail`).",
+        requires_r=True,
+        r_packages=("sva", "limma"),
+        uses_bio_col=True,
         hyperparams={
-            "engine": HyperParam(
-                "engine",
-                str,
-                "lean",
-                "lean = sva's num.sv + irwsva without any samples x samples matrix "
-                "(same result to rounding, about 6x less memory at 55,000 samples); "
-                "legacy = sva::num.sv + sva::sva as published.",
-                choices=_r.SVA_ENGINES,
-            ),
             "seed": HyperParam(
                 "seed",
                 int,
                 42,
                 "Seed of R's RNG set before num.sv's 20 permutations, so the number of "
                 "surrogate variables is reproducible.",
+            ),
+            "on_degenerate": HyperParam(
+                "on_degenerate",
+                str,
+                "residual",
+                "When fewer than n.sv genes keep an IRW weight (every gene tracks "
+                "biology, usual above a few thousand samples): residual = use the last "
+                "defined vectors (the residual principal components at iteration 1); "
+                "fail = stop the job (MethodNoOpError).",
+                choices=_r.SVA_LEAN_ON_DEGENERATE,
             ),
         },
     ),

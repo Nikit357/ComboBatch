@@ -20,7 +20,7 @@ harmonized matrices plus, optionally, quality metrics. Everything runs from one 
 | Axis | Options |
 |---|---|
 | **Imputation** | `strict`, `knn`, `softimpute`, `missforest` — each with a configurable maximum per-gene NA fraction and full hyperparameter control |
-| **Harmonization** | 34 methods, from `01_raw` and `03_limma` through `10_mnn`, `04_sva`, `16_fsqn_r` and `20_shambhala`, each accepting hyperparameters as keywords |
+| **Harmonization** | 35 methods, from `01_raw` and `03_limma` through `10_mnn`, `04_sva` (and `40_sva_lean` for large matrices), `16_fsqn_r` and `20_shambhala`, each accepting hyperparameters as keywords |
 | **Metrics** | 14 groups (A–N): PCA variance, kBET/LISI/ASW, embedding dispersion, distribution tests, variancePartition, graph connectivity, NA retention, marker-correlation preservation, cross-batch rank agreement, predictive validation |
 
 Metrics can be computed inline with the harmonization or later, in a separate run, over
@@ -88,7 +88,7 @@ hyperparameters behind each output filename.
 
 | Document | Contents |
 |---|---|
-| [`docs/METHODS.md`](docs/METHODS.md) | The 34 methods, citations, and which are excluded and why |
+| [`docs/METHODS.md`](docs/METHODS.md) | The 35 methods, citations, and which are excluded and why |
 | [`docs/HYPERPARAMETERS.md`](docs/HYPERPARAMETERS.md) | Every method and imputer parameter, with worked examples |
 | [`docs/METRICS.md`](docs/METRICS.md) | Metric groups A–N, their columns, outputs and cost |
 | [`docs/OUTPUT_LAYOUT.md`](docs/OUTPUT_LAYOUT.md) | Output key grammar, manifest and sidecar schemas |

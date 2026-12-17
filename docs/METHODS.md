@@ -2,7 +2,7 @@
 
 # Methods
 
-**34 harmonization methods** are registered. Five more are deliberately absent; see the bottom of this page for each one's reason.
+**35 harmonization methods** are registered. Five more are deliberately absent; see the bottom of this page for each one's reason.
 
 `combobatch list-methods` prints this same table from the same registry, and `--available-only` narrows it to what your environment can actually run.
 
@@ -24,7 +24,8 @@
 | `26_xpn` | high | pure Python | no | yes | `target_group`, `n_quantiles` |
 | `30_recombat` | medium | py: reComBat | no | no | — |
 | `03_limma` | low | R: limma | no | no | — |
-| `04_sva` | low | R: sva, limma | no | no | `engine`, `seed` |
+| `04_sva` | low | R: sva, limma | no | no | — |
+| `40_sva_lean` | low | R: sva, limma | no | no | `seed`, `on_degenerate` |
 | `05_combat` | medium | R: sva | no | no | — |
 | `06_combat_seq` | medium | R: sva | no | no | — |
 | `09_ruv` | medium | R: RUVSeq | no | no | `k`, `control_genes` |
@@ -77,6 +78,9 @@
 **`03_limma`** — Ritchie et al. 2015, NAR (limma::removeBatchEffect).
 
 **`04_sva`** — Leek & Storey 2012, Bioinformatics (SVA).
+
+**`40_sva_lean`** — Leek & Storey 2012, Bioinformatics (SVA); lean algebra for large matrices (ComboBatch 0.1.5).
+  Same algorithm as `04_sva` (num.sv + IRW + removeBatchEffect) without any samples x samples matrix: 57.9 GB instead of ~330 GB at 55,324 samples; equal to `04_sva` after `set.seed` to rounding where SVA is well defined. Genes constant over all samples are left out of the fit and returned unchanged (`04_sva` stops on them: F = 0/0). When every gene tracks biology (usual above a few thousand samples) all IRW weights are 0; `04_sva` then regresses out an arbitrary basis of a zero matrix, `40_sva_lean` the residual principal components (`on_degenerate: residual`, logged) or fails (`fail`).
 
 **`05_combat`** — Johnson et al. 2007, Biostatistics (ComBat).
 

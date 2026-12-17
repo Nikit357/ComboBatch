@@ -18,8 +18,10 @@ from combobatch.methods import (
 )
 from combobatch.methods.base import HARSHNESS_TIERS
 
-# 39 in the published benchmark, minus the five that cannot or must not run.
-EXPECTED_METHOD_COUNT = 34
+# 39 in the published benchmark, minus the five that cannot or must not run, plus the
+# methods ComboBatch added after the benchmark.
+ADDED_AFTER_BENCHMARK = {"40_sva_lean"}  # 0.1.5
+EXPECTED_METHOD_COUNT = 34 + len(ADDED_AFTER_BENCHMARK)
 
 
 class TestRegistryShape:
@@ -27,7 +29,9 @@ class TestRegistryShape:
         assert len(METHOD_REGISTRY) == EXPECTED_METHOD_COUNT
 
     def test_excluded_and_registered_account_for_all_39(self):
-        assert len(METHOD_REGISTRY) + len(EXCLUDED_METHODS) == 39
+        benchmark = set(METHOD_REGISTRY) - ADDED_AFTER_BENCHMARK
+        assert ADDED_AFTER_BENCHMARK <= set(METHOD_REGISTRY)
+        assert len(benchmark) + len(EXCLUDED_METHODS) == 39
 
     def test_keys_match_their_specs(self):
         for key, spec in METHOD_REGISTRY.items():

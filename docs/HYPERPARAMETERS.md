@@ -4,7 +4,7 @@
 
 Every tunable parameter of every imputer and method, with its type, default and bounds. This is the feature the tool exists for: in the pipeline it was ported from, all of these were unreachable, so a benchmark could never answer *would a different setting have done better?*
 
-23 of 34 methods take parameters; the rest have nothing to tune.
+23 of 35 methods take parameters; the rest have nothing to tune.
 
 ## How to pass them
 
@@ -137,14 +137,14 @@ Shabalin et al. 2008, Bioinformatics (XPN).
 | `target_group` | str | `None` | — | Reference batch to normalize toward. Defaults to the largest batch, resolved at run time; set --reference-batch to choose explicitly. | — |
 | `n_quantiles` | int | `50` | min 1 | Interior quantile breakpoints for the piecewise-linear map. | — |
 
-### `04_sva`
+### `40_sva_lean`
 
-Leek & Storey 2012, Bioinformatics (SVA).
+Leek & Storey 2012, Bioinformatics (SVA); lean algebra for large matrices (ComboBatch 0.1.5).
 
 | Parameter | Type | Default | Bounds | Meaning | R argument |
 |---|---|---|---|---|---|
-| `engine` | str | `'lean'` | one of `lean`, `legacy` | lean = sva's num.sv + irwsva without any samples x samples matrix (same result to rounding, about 6x less memory at 55,000 samples); legacy = sva::num.sv + sva::sva as published. | — |
 | `seed` | int | `42` | — | Seed of R's RNG set before num.sv's 20 permutations, so the number of surrogate variables is reproducible. | — |
+| `on_degenerate` | str | `'residual'` | one of `residual`, `fail` | When fewer than n.sv genes keep an IRW weight (every gene tracks biology, usual above a few thousand samples): residual = use the last defined vectors (the residual principal components at iteration 1); fail = stop the job (MethodNoOpError). | — |
 
 ### `09_ruv`
 
@@ -302,7 +302,7 @@ Oytam et al. 2016, BMC Bioinformatics (Harman).
 
 ## Methods with nothing to tune
 
-`01_raw`, `02_median_scaling`, `07_pycombat`, `08_inmoose_combatseq`, `17_quantile`, `18_rank`, `30_recombat`, `03_limma`, `05_combat`, `06_combat_seq`, `14_qsmooth`
+`01_raw`, `02_median_scaling`, `07_pycombat`, `08_inmoose_combatseq`, `17_quantile`, `18_rank`, `30_recombat`, `03_limma`, `04_sva`, `05_combat`, `06_combat_seq`, `14_qsmooth`
 
 ## Which parameters actually matter
 

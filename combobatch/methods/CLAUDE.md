@@ -37,14 +37,20 @@ a method means adding one `MethodSpec` to `METHOD_REGISTRY` — nothing else, an
 - **Availability is declared, not discovered.** `requires_r`, `r_packages`,
   `requires_octave` and `rnaseq_only` let the dispatcher preflight once at startup instead
   of failing hundreds of jobs in.
-- **No samples x samples matrix in an R method.** At 55,324 samples one n x n double
+- **No samples x samples matrix in a new R method.** At 55,324 samples one n x n double
   matrix is 24.5 GB and R allocates it in one step; `sva::num.sv` / `sva::sva` hold
-  about 13 of them and OOM-killed the h230 pod (plan h230 261216). `04_sva`'s default
-  `engine: lean` (`_SVA_LEAN_R`) applies the hat matrix through the design matrix in
-  sample blocks and takes singular values / vectors from the genes x genes Gram
-  matrix. Report R's "cannot allocate" through `raise_if_out_of_memory` (a
-  `MemoryError` is retried; a `MethodNoOpError` is not). Seed R before any
-  `sample()` (`04_sva` `seed`).
+  about 13 of them and OOM-killed the h230 pod (plan h230 261216). `04_sva` keeps
+  calling `sva` as published (byte-identical to 0.1.3, source hash pinned in
+  `tests/unit/test_sva_lean.py`; Daniil, plan h230 261217); `40_sva_lean`
+  (`_SVA_LEAN_R`) applies the hat matrix through the design matrix in sample blocks and
+  takes singular values / vectors from the genes x genes Gram matrix. Report R's
+  "cannot allocate" through `raise_if_out_of_memory` (a `MemoryError` is retried; a
+  `MethodNoOpError` is not). Seed R before any `sample()`.
+- **SVA's IRW degenerates on large cohorts.** When every gene tracks biology (4,688
+  FFPE samples: all biology p < 1e-8) every IRW weight is 0 and the weighted matrix is
+  zero: `04_sva` then regresses out an arbitrary basis; `40_sva_lean` detects it (fewer
+  than `n.sv` weighted genes) and uses the residual principal components or fails
+  (`on_degenerate`). Never compare two SVA outputs without checking `n_weighted` first.
 
 ## Adding a method
 

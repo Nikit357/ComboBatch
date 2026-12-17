@@ -1,0 +1,19 @@
+# Image 20261217 = image 20261216 + ComboBatch 0.1.5, nothing else.
+#
+# 0.1.5 (plan h230 261217): 04_sva is the published SVA again (byte-identical to 0.1.3);
+# the lean SVA of 0.1.4 is the new method 40_sva_lean, which also leaves constant genes
+# out of the surrogate variable fit, stops the IRW when its gene weights vanish (every
+# gene tracks biology) and guards the genes x genes route against rank < n.sv. Every
+# other method is bit-identical to 0.1.4.
+#
+# Built on top of the previous image on purpose, like Dockerfile.patch_20261216: every
+# other library keeps its exact bytes.
+#
+#   docker buildx build --platform linux/amd64 -f docker/Dockerfile.patch_20261217 \
+#       -t ghcr.io/nikit357/combobatch:20261217 --push .
+FROM ghcr.io/nikit357/combobatch:20261216
+
+COPY pyproject.toml README.md CHANGELOG.md /app/
+COPY combobatch /app/combobatch
+RUN pip install --no-cache-dir --no-deps --no-build-isolation /app \
+    && combobatch --version

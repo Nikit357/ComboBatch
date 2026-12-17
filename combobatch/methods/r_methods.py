@@ -1,4 +1,4 @@
-"""The 20 harmonization methods that run through R.
+"""The 21 harmonization methods that run through R.
 
 Two calling conventions, both ported from the donor benchmark:
 
@@ -30,7 +30,7 @@ from combobatch.methods.base import (
     assert_rnaseq_only,
     drop_na_genes,
 )
-from combobatch.logging_utils import worker_threads
+from combobatch.logging_utils import get_logger, worker_threads
 from combobatch.methods.python_methods import DEFAULT_CONTROL_GENES
 from combobatch.methods.rinterop import (
     as_numpy,
@@ -58,13 +58,13 @@ def _importr(name: str):
     return importr(name)
 
 
-# Lean SVA (plan h230 261216): sva 3.58's num.sv("be") + irwsva.build + f.pvalue with
-# every samples x samples matrix replaced by the same algebra through the design matrix
-# (H = A t(mod), A = mod (mod'mod)^-1) or the genes x genes Gram matrix. Legacy sva
-# builds several dense n x n matrices (24.5 GB each at 55,324 samples, ~330 GB per job)
-# and killed the h230 pod; this code peaked at 58 GB on the same size. Same quantities,
-# same RNG draws in the same order, same n.sv; the corrected matrix matches legacy to
-# rounding (pod check V13). Steps keep sva's own expressions where they are not n x n.
+# Lean SVA of 40_sva_lean (plans h230 261216 / 261217): sva 3.58's num.sv("be") +
+# irwsva.build + f.pvalue with every samples x samples matrix replaced by the same
+# algebra through the design matrix (H = A t(mod), A = mod (mod'mod)^-1) or the
+# genes x genes Gram matrix. sva builds several dense n x n matrices (24.5 GB each at
+# 55,324 samples, ~330 GB per job) and killed the h230 pod; this code peaked at 58 GB on
+# the same size. Same quantities, same RNG draws in the same order, same n.sv. 04_sva
+# keeps calling sva itself (Daniil, plan 261217).
 _SVA_LEAN_R = r"""
 cb_hat_factor <- function(design) design %*% solve(t(design) %*% design)
 cb_resid <- function(x, design, A = cb_hat_factor(design), block = 4096L) {
@@ -115,8 +115,15 @@ cb_num_sv <- function(dat, mod, B = 20, sv.sig = 0.10) {
   as.numeric(sum(psv <= sv.sig))
 }
 cb_top_vectors <- function(x, k) {
-  if (ncol(x) <= nrow(x)) return(eigen(t(x) %*% x)$vectors[, 1:k, drop = FALSE])
+  if (ncol(x) <= nrow(x)) {
+    return(eigen(crossprod(x), symmetric = TRUE)$vectors[, 1:k, drop = FALSE])
+  }
   e <- eigen(tcrossprod(x), symmetric = TRUE)
+  # The genes x genes route divides by the singular values: below rank n.sv the
+  # vectors are undefined (sva's own n x n route returns an arbitrary basis there).
+  if (!(e$values[k] > max(dim(x)) * .Machine$double.eps * e$values[1])) {
+    stop("cb_sva_lean: the matrix has rank below n.sv")
+  }
   v <- crossprod(x, e$vectors[, 1:k, drop = FALSE])
   sweep(v, 2, sqrt(e$values[1:k]), "/")
 }
@@ -127,23 +134,33 @@ cb_f_pvalue <- function(dat, mod, mod0) {
   fstats <- ((rss0 - rss1) / (df1 - df0)) / (rss1 / (n - df1))
   1 - pf(fstats, df1 = (df1 - df0), df2 = (n - df1))
 }
-cb_irwsva <- function(dat, mod, mod0, n.sv, B = 5) {
+cb_irwsva <- function(dat, mod, mod0, n.sv, B = 5, min_weight = 1e-8) {
   vectors <- cb_top_vectors(cb_resid(dat, mod), n.sv)
+  n_weighted <- nrow(dat)
   for (i in 1:B) {
     ptmp <- cb_f_pvalue(dat, cbind(mod, vectors), cbind(mod0, vectors))
     pprob.b <- (1 - sva:::edge.lfdr(ptmp))
     ptmp <- cb_f_pvalue(dat, cbind(mod0, vectors), cbind(mod0))
     pprob.gam <- (1 - sva:::edge.lfdr(ptmp))
     pprob <- pprob.gam * (1 - pprob.b)
+    n_weighted <- sum(pprob > min_weight)
+    # The IRW needs >= n.sv weighted genes. With thousands of samples every gene tracks
+    # biology, all weights are 0 and the "top vectors" of the zero matrix are arbitrary
+    # (sva returns whatever svd() gives; plan h230 261217). Return the last defined
+    # vectors and say so.
+    if (n_weighted < n.sv) {
+      return(list(sv = vectors, degenerate = TRUE, iteration = i,
+                  n_weighted = n_weighted))
+    }
     dats <- dat * pprob
     dats <- dats - rowMeans(dats)
     vectors <- cb_top_vectors(dats, n.sv)
   }
-  vectors
+  list(sv = vectors, degenerate = FALSE, iteration = B, n_weighted = n_weighted)
 }
 """
 
-SVA_ENGINES = ("lean", "legacy")
+SVA_LEAN_ON_DEGENERATE = ("residual", "fail")
 
 
 # ── In-memory methods ─────────────────────────────────────────────────────────────
@@ -172,38 +189,10 @@ def normalize_limma(
 
 
 def normalize_sva(
-    exp_df: pd.DataFrame,
-    ann_df: pd.DataFrame,
-    *,
-    bio_col: str,
-    engine: str = "lean",
-    seed: int | None = 42,
-    **kw,
+    exp_df: pd.DataFrame, ann_df: pd.DataFrame, *, bio_col: str, **kw
 ) -> pd.DataFrame:
     """
     Surrogate Variable Analysis (Leek & Storey 2012), with biology protected in the model.
-
-    ``num.sv`` (method "be", 20 permutations) counts the surrogate variables,
-    ``irwsva.build`` estimates them, and ``limma::removeBatchEffect`` regresses them
-    out. The ``lean`` engine (default since 0.1.4) runs the same algorithm without any
-    samples x samples matrix: the hat matrix H = mod (mod'mod)^-1 mod' is applied
-    through the design matrix in blocks of 4,096 samples, singular values come from
-    the genes x genes Gram matrix, and the top right singular vectors from its
-    eigenvectors when there are more samples than genes. The ``legacy`` engine calls
-    ``sva::num.sv`` / ``sva::sva``; it needs ~13 dense n x n matrices (about 330 GB at
-    55,324 samples).
-
-    Parameters
-    ----------
-    exp_df, ann_df
-        Expression (samples x genes) and annotation.
-    bio_col
-        Biology column protected in the model.
-    engine
-        ``"lean"`` or ``"legacy"``.
-    seed
-        Seeds R's RNG before ``num.sv``'s permutations, so ``n.sv`` and the matrix are
-        reproducible (Daniil, plan 261216 Q1); ``None`` keeps R's current state.
 
     Returns
     -------
@@ -212,14 +201,10 @@ def normalize_sva(
     Raises
     ------
     MethodNoOpError
-        When ``num.sv`` finds no surrogate variable, or ``num.sv`` / ``sva()`` /
+        When ``num.sv`` finds no surrogate variable, or ``sva()`` /
         ``removeBatchEffect()`` fail in R: the job fails instead of writing its input
         back as a corrected matrix (Daniil, plan 261214 Q4).
-    MemoryError
-        When R cannot allocate memory, so the scheduler can retry with a larger budget.
     """
-    if engine not in SVA_ENGINES:
-        raise ValueError(f"04_sva: engine must be one of {SVA_ENGINES}, got {engine!r}")
     require_r_packages("04_sva", ("sva", "limma"))
     from rpy2.rinterface_lib.embedded import RRuntimeError
 
@@ -235,29 +220,16 @@ def normalize_sva(
     exp_in, _ = drop_na_genes(exp_df)
     r_mat = matrix_to_r(exp_in.T.to_numpy(), exp_in.columns, exp_in.index)
 
-    if seed is not None:
-        ro.r["set.seed"](int(seed))
-    try:
-        if engine == "lean":
-            ro.r(_SVA_LEAN_R)
-            n_sv = ro.r["cb_num_sv"](r_mat, mod)
-        else:
-            n_sv = sva.num_sv(r_mat, mod)
-    except RRuntimeError as exc:
-        raise_if_out_of_memory(exc, "04_sva: num.sv")
-        raise MethodNoOpError(f"04_sva: num.sv failed: {exc}") from exc
+    n_sv = sva.num_sv(r_mat, mod)
     if int(n_sv[0]) == 0:
         raise MethodNoOpError("04_sva: num.sv found 0 surrogate variables")
 
     try:
-        if engine == "lean":
-            surrogates = as_numpy(ro.r["cb_irwsva"](r_mat, mod, mod0, n_sv))
-        else:
-            surrogates = as_numpy(sva.sva(r_mat, mod, mod0, n_sv=n_sv).rx2("sv"))
+        sv_obj = sva.sva(r_mat, mod, mod0, n_sv=n_sv)
     except RRuntimeError as exc:
-        raise_if_out_of_memory(exc, "04_sva: sva")
         raise MethodNoOpError(f"04_sva: sva() failed: {exc}") from exc
 
+    surrogates = as_numpy(sv_obj.rx2("sv"))
     if surrogates.ndim == 1:
         surrogates = surrogates.reshape(-1, 1)
     elif surrogates.shape[0] != len(exp_in) and surrogates.shape[1] == len(exp_in):
@@ -269,8 +241,159 @@ def normalize_sva(
             covariates=matrix_to_r(surrogates, exp_in.index, None),
         )
     except RRuntimeError as exc:
-        raise_if_out_of_memory(exc, "04_sva: removeBatchEffect")
         raise MethodNoOpError(f"04_sva: removeBatchEffect() failed: {exc}") from exc
+
+    out = pd.DataFrame(as_numpy(result).T, index=exp_in.index, columns=exp_in.columns)
+    r_gc()
+    return out
+
+
+def normalize_sva_lean(
+    exp_df: pd.DataFrame,
+    ann_df: pd.DataFrame,
+    *,
+    bio_col: str,
+    seed: int | None = 42,
+    on_degenerate: str = "residual",
+    **kw,
+) -> pd.DataFrame:
+    """
+    SVA for large matrices: ``04_sva``'s algorithm without any samples x samples matrix.
+
+    ``num.sv`` (method "be", 20 permutations) counts the surrogate variables, the
+    iteratively re-weighted step (``irwsva.build``) estimates them, and
+    ``limma::removeBatchEffect`` regresses them out, as in ``04_sva``. Every n x n
+    product of ``sva`` is replaced by the same algebra: the hat matrix
+    H = mod (mod'mod)^-1 mod' is applied through the design matrix in blocks of 4,096
+    samples, singular values come from the genes x genes Gram matrix, and the top right
+    singular vectors from its eigenvectors when there are more samples than genes
+    (55,324 samples: 57.9 GB instead of ~330 GB). With the same seed and data on which
+    ``sva`` is well defined, the corrected matrix equals ``04_sva``'s to rounding.
+
+    Three cases where ``sva`` fails or returns an arbitrary result are handled
+    (plan h230 261217):
+
+    * genes constant over all samples (F test 0 / 0) are left out of the surrogate
+      variable fit and returned unchanged;
+    * when fewer than ``n.sv`` genes keep an IRW weight (every gene tracks biology,
+      usual above a few thousand samples), the weighted matrix has rank < ``n.sv`` and
+      its top vectors are arbitrary; ``on_degenerate`` decides what happens;
+    * a weighted matrix of rank below ``n.sv`` in the genes x genes route fails the
+      job instead of dividing by a zero singular value.
+
+    Parameters
+    ----------
+    exp_df, ann_df
+        Expression (samples x genes) and annotation.
+    bio_col
+        Biology column protected in the model.
+    seed
+        Seeds R's RNG before ``num.sv``'s permutations; ``None`` keeps R's state.
+    on_degenerate
+        ``"residual"``: stop the IRW and use the last defined vectors (at iteration 1
+        the top ``n.sv`` principal components of the residuals after the biology fit),
+        logged as a warning; ``"fail"``: raise ``MethodNoOpError``.
+
+    Returns
+    -------
+    SVA-corrected expression matrix.
+
+    Raises
+    ------
+    MethodNoOpError
+        When ``num.sv`` finds no surrogate variable, the IRW degenerates with
+        ``on_degenerate="fail"``, or R fails otherwise.
+    MemoryError
+        When R cannot allocate memory, so a scheduler can retry with a larger budget.
+    """
+    if on_degenerate not in SVA_LEAN_ON_DEGENERATE:
+        raise ValueError(
+            f"40_sva_lean: on_degenerate must be one of {SVA_LEAN_ON_DEGENERATE}, "
+            f"got {on_degenerate!r}"
+        )
+    require_r_packages("40_sva_lean", ("sva", "limma"))
+    from rpy2.rinterface_lib.embedded import RRuntimeError
+
+    ro = _ro()
+    limma = _importr("limma")
+    log = get_logger()
+
+    bio = ann_df.loc[exp_df.index, bio_col].fillna("Unknown").astype(str).values
+    frame = ro.DataFrame({"r_bio": ro.StrVector(bio)})
+    formula = "~r_bio" if len(set(bio)) >= 2 else "~1"
+    mod = ro.r["model.matrix"](ro.Formula(formula), data=frame)
+    mod0 = ro.r["model.matrix"](ro.Formula("~1"), data=frame)
+
+    exp_in, _ = drop_na_genes(exp_df)
+    varying = exp_in.columns[(exp_in.max() > exp_in.min()).to_numpy()]
+    n_constant = exp_in.shape[1] - len(varying)
+    if n_constant:
+        log.info(
+            "40_sva_lean: %d constant genes left out of the surrogate variable fit",
+            n_constant,
+        )
+    fit_in = exp_in[varying]
+    r_fit = matrix_to_r(fit_in.T.to_numpy(), fit_in.columns, fit_in.index)
+    del fit_in
+
+    ro.r(_SVA_LEAN_R)
+    if seed is not None:
+        ro.r["set.seed"](int(seed))
+    try:
+        n_sv = ro.r["cb_num_sv"](r_fit, mod)
+    except RRuntimeError as exc:
+        raise_if_out_of_memory(exc, "40_sva_lean: num.sv")
+        raise MethodNoOpError(f"40_sva_lean: num.sv failed: {exc}") from exc
+    if int(n_sv[0]) == 0:
+        raise MethodNoOpError("40_sva_lean: num.sv found 0 surrogate variables")
+
+    try:
+        irw = ro.r["cb_irwsva"](r_fit, mod, mod0, n_sv)
+    except RRuntimeError as exc:
+        raise_if_out_of_memory(exc, "40_sva_lean: irwsva")
+        raise MethodNoOpError(f"40_sva_lean: irwsva failed: {exc}") from exc
+    del r_fit
+    degenerate = bool(irw.rx2("degenerate")[0])
+    iteration = int(irw.rx2("iteration")[0])
+    n_weighted = int(irw.rx2("n_weighted")[0])
+    log.info(
+        "40_sva_lean: n.sv=%d, IRW iterations=%d, genes weighted=%d of %d, "
+        "degenerate=%s",
+        int(n_sv[0]),
+        iteration,
+        n_weighted,
+        len(varying),
+        degenerate,
+    )
+    if degenerate:
+        message = (
+            f"40_sva_lean: IRW weights vanished at iteration {iteration} "
+            f"({n_weighted} of {len(varying)} genes weighted, n.sv={int(n_sv[0])})"
+        )
+        if on_degenerate == "fail":
+            raise MethodNoOpError(message)
+        log.warning(
+            "%s: surrogate variables = the vectors of iteration %d "
+            "(residual principal components at iteration 1)",
+            message,
+            iteration,
+        )
+
+    surrogates = as_numpy(irw.rx2("sv"))
+    if surrogates.ndim == 1:
+        surrogates = surrogates.reshape(-1, 1)
+
+    r_mat = matrix_to_r(exp_in.T.to_numpy(), exp_in.columns, exp_in.index)
+    try:
+        result = limma.removeBatchEffect(
+            r_mat,
+            covariates=matrix_to_r(surrogates, exp_in.index, None),
+        )
+    except RRuntimeError as exc:
+        raise_if_out_of_memory(exc, "40_sva_lean: removeBatchEffect")
+        raise MethodNoOpError(
+            f"40_sva_lean: removeBatchEffect() failed: {exc}"
+        ) from exc
 
     out = pd.DataFrame(as_numpy(result).T, index=exp_in.index, columns=exp_in.columns)
     r_gc()

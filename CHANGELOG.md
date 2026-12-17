@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.5 — 2026-12-17
+
+`04_sva` is the published SVA again; the lean SVA is a method of its own, `40_sva_lean`
+(expression 2_3_0 harmonization, plan h230 261217). Every other method is bit-identical
+to 0.1.4 and 0.1.3.
+
+- **`04_sva` restored to 0.1.3, byte for byte**: `sva::num.sv` + `sva::sva` +
+  `limma::removeBatchEffect`, no `engine`, no `seed`, R errors as `MethodNoOpError`. A
+  unit test pins its source to the 0.1.3 hash.
+- **New `40_sva_lean`**: the 0.1.4 lean engine (no samples x samples matrix; 57.9 GB
+  instead of ~330 GB at 55,324 samples), seeded (`seed`, default 42), R out of memory as
+  `MemoryError`, plus three cases `sva` does not handle:
+  - genes constant over all samples are left out of the surrogate variable fit and
+    returned unchanged (`sva`'s F test is 0/0 there and `edge.lfdr` stops: 29 all-zero
+    IGHD segments in a 22,619-sample RNA-seq set);
+  - **the IRW weights vanish when every gene tracks biology.** On 4,688 FFPE samples
+    every gene had a biology p-value < 1e-8, so `pprob = pprob.gam * (1 - pprob.b)` was
+    0 for all 16,156 genes from the first iteration, and the "top vectors" of the zero
+    matrix are arbitrary (`sva` returns whatever `svd()` gives; 0.1.4's lean engine a
+    different arbitrary basis, which is why it disagreed with legacy by up to 23 log2
+    units). `40_sva_lean` stops the IRW when fewer than `n.sv` genes keep a weight and,
+    with `on_degenerate: residual` (default), regresses out the last defined vectors
+    (the residual principal components at iteration 1), with a warning in the log;
+    `on_degenerate: fail` raises `MethodNoOpError`;
+  - a weighted matrix of rank below `n.sv` in the genes x genes route stops with an
+    error instead of dividing by a zero singular value (NaN vectors).
+- Symmetric eigensolver for the top vectors in both routes.
+
 ## 0.1.4 — 2026-12-16
 
 `04_sva` without samples x samples matrices (expression 2_3_0 harmonization, plan h230
